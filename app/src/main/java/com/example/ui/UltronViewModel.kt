@@ -23,8 +23,11 @@ import com.example.services.ShizukuConnectionState
 import com.example.services.UltronAccessibilityService
 import com.example.services.UltronVoiceService
 import com.example.tools.ConfirmationRequest
+import com.example.voice.ChatMessage
+import com.example.voice.ChatRole
 import com.example.voice.KeyValidationResult
 import com.example.voice.UltronFaceMode
+import com.example.voice.UltronTextToSpeech
 import com.example.voice.VoiceUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +73,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val voiceState: StateFlow<VoiceUiState> = app.voiceStateHolder.state
+    val chatMessages: StateFlow<List<ChatMessage>> = app.voiceStateHolder.chatMessages
 
     val pendingConfirmation: StateFlow<ConfirmationRequest?> = app.confirmationManager.pendingRequest
 
@@ -78,6 +82,15 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     val privilegeSnapshot: StateFlow<PrivilegeSnapshot> = app.privilegeDetector.snapshot
     val agentSteps: StateFlow<List<AgentStepReport>> = app.autonomousLoop.steps
     val isAgentRunning: StateFlow<Boolean> = app.autonomousLoop.isRunning
+
+    private val tts = UltronTextToSpeech(app, viewModelScope, app.voiceStateHolder)
+    val isTtsSpeaking: StateFlow<Boolean> = tts.isSpeaking
+
+    private val _autoSpeakReplies = MutableStateFlow(true)
+    val autoSpeakReplies: StateFlow<Boolean> = _autoSpeakReplies.asStateFlow()
+
+    private val _isChatThinking = MutableStateFlow(false)
+    val isChatThinking: StateFlow<Boolean> = _isChatThinking.asStateFlow()
 
     private val _pendingAttachments = MutableStateFlow<List<TaskAttachment>>(emptyList())
     val pendingAttachments: StateFlow<List<TaskAttachment>> = _pendingAttachments.asStateFlow()
@@ -219,6 +232,26 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         _allowRootEnabled.value = !_allowRootEnabled.value
     }
 
+    fun toggleAutoSpeak() {
+        val next = !_autoSpeakReplies.value
+        _autoSpeakReplies.value = next
+        if (!next) tts.stop()
+    }
+
+    fun speakText(text: String) {
+        if (tts.isSpeaking.value) {
+            tts.stop()
+        } else {
+            tts.speak(text, settings.value.selectedVoice)
+        }
+    }
+
+    fun clearChat() {
+        tts.stop()
+        app.voiceStateHolder.clearChat()
+        _lastAgentReport.value = null
+    }
+
     fun clearAgentReport() {
         _lastAgentReport.value = null
     }
@@ -226,38 +259,80 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     fun submitMultimodalTask(goal: String) {
         val attachments = _pendingAttachments.value
         if (goal.isBlank() && attachments.isEmpty()) return
-        if (app.autonomousLoop.isRunning.value) return
+        if (_isChatThinking.value || app.autonomousLoop.isRunning.value) return
+
+        val displayUserText = goal.trim().ifBlank {
+            "Attached: ${attachments.joinToString(", ") { it.name }}"
+        }
+        val priorHistory = app.voiceStateHolder.chatMessages.value
+
+        app.voiceStateHolder.addMessage(
+            ChatMessage(
+                role = ChatRole.USER,
+                text = displayUserText,
+                attachmentNames = attachments.map { it.name },
+                isVoice = false
+            )
+        )
 
         val payload = app.multimodalPipeline.normalizeRequest(
             goal = goal,
             attachments = attachments,
             allowRoot = _allowRootEnabled.value,
             dryRun = _dryRunEnabled.value,
-            executionMode = ExecutionMode.AUTONOMOUS_AGENT
+            executionMode = ExecutionMode.MULTIMODAL_TEXT
         )
+
+        tts.stop()
+        _isChatThinking.value = true
+        _pendingAttachments.value = emptyList()
+
         viewModelScope.launch {
-            app.voiceStateHolder.update {
-                it.copy(
-                    faceMode = UltronFaceMode.THINKING,
-                    statusHeadline = "Executing",
-                    transcriptLine = goal.ifBlank { "Analyzing ${attachments.size} attachment(s)..." },
-                    noticeMessage = null
+            try {
+                app.voiceStateHolder.update {
+                    it.copy(
+                        faceMode = UltronFaceMode.THINKING,
+                        statusHeadline = "Thinking",
+                        transcriptLine = displayUserText,
+                        noticeMessage = null
+                    )
+                }
+
+                val result = app.chatClient.sendTurn(payload, priorHistory)
+                val toolsSummary = result.usedTools.distinct().takeIf { it.isNotEmpty() }
+                    ?.joinToString(", ")
+
+                app.voiceStateHolder.addMessage(
+                    ChatMessage(
+                        role = ChatRole.ULTRON,
+                        text = result.replyText,
+                        toolNote = toolsSummary,
+                        isVoice = false,
+                        isError = !result.success
+                    )
                 )
-            }
-            val report = app.autonomousLoop.run(payload)
-            _lastAgentReport.value = report
-            if (report.success) {
-                _pendingAttachments.value = emptyList()
-            }
-            app.voiceStateHolder.update {
-                it.copy(
-                    faceMode = UltronFaceMode.IDLE,
-                    statusHeadline = if (report.success) "Verified" else "Standby",
-                    transcriptLine = report.summary,
-                    noticeMessage = if (!report.success) report.blocker else null
-                )
+
+                app.voiceStateHolder.update {
+                    it.copy(
+                        faceMode = UltronFaceMode.IDLE,
+                        statusHeadline = "Standby",
+                        transcriptLine = result.replyText,
+                        noticeMessage = result.errorMessage
+                    )
+                }
+
+                if (result.success && _autoSpeakReplies.value && !app.voiceStateHolder.state.value.isLiveConnected) {
+                    tts.speak(result.replyText, settings.value.selectedVoice)
+                }
+            } finally {
+                _isChatThinking.value = false
             }
         }
+    }
+
+    override fun onCleared() {
+        tts.shutdown()
+        super.onCleared()
     }
 
     fun requestShizukuConnection() {

@@ -16,7 +16,10 @@ import com.example.data.files.FilesRepository
 import com.example.security.KeystoreVault
 import com.example.services.ShizukuController
 import com.example.tools.ConfirmationManager
+import com.example.voice.ChatMessage
+import com.example.voice.ChatRole
 import com.example.voice.OnDeviceWakeWordDetector
+import com.example.voice.VoiceSessionStateHolder
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -191,5 +194,23 @@ class ExampleRobolectricTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun voiceStateHolderUnifiesSpokenAndTypedChatHistory() {
+        val holder = VoiceSessionStateHolder()
+        holder.appendOrUpdateTurnMessage("turn_1", ChatRole.USER, "Salam", isVoice = true)
+        holder.appendOrUpdateTurnMessage("turn_1", ChatRole.USER, "Ultron", isVoice = true)
+        holder.addMessage(ChatMessage(role = ChatRole.ULTRON, text = "Walaikum Assalam Ayan!", isVoice = false))
+
+        val msgs = holder.chatMessages.value
+        assertEquals(2, msgs.size)
+        assertEquals("Salam Ultron", msgs[0].text)
+        assertTrue(msgs[0].isVoice)
+        assertEquals("Walaikum Assalam Ayan!", msgs[1].text)
+        assertFalse(msgs[1].isVoice)
+
+        holder.clearChat()
+        assertTrue(holder.chatMessages.value.isEmpty())
     }
 }

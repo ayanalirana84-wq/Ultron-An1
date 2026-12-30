@@ -100,6 +100,9 @@ fun UltronRootApp(
     val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
     val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val isChatThinking by viewModel.isChatThinking.collectAsStateWithLifecycle()
+    val autoSpeakReplies by viewModel.autoSpeakReplies.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
     val filesState by viewModel.filesState.collectAsStateWithLifecycle()
@@ -227,6 +230,9 @@ fun UltronRootApp(
                 HomeScreen(
                     operatorProfile = profile,
                     voiceState = voiceState,
+                    chatMessages = chatMessages,
+                    isChatThinking = isChatThinking,
+                    autoSpeakReplies = autoSpeakReplies,
                     latestActivity = activityLogs.firstOrNull(),
                     privilegeSnapshot = privilegeSnapshot,
                     pendingAttachments = pendingAttachments,
@@ -244,6 +250,9 @@ fun UltronRootApp(
                     onRemoveAttachment = { id -> viewModel.removeAttachment(id) },
                     onToggleDryRun = { viewModel.toggleDryRun() },
                     onToggleAllowRoot = { viewModel.toggleAllowRoot() },
+                    onToggleAutoSpeak = { viewModel.toggleAutoSpeak() },
+                    onSpeakMessage = { text -> viewModel.speakText(text) },
+                    onClearChat = { viewModel.clearChat() },
                     onSubmitTask = { goal -> viewModel.submitMultimodalTask(goal) },
                     onDismissReport = { viewModel.clearAgentReport() },
                     onSelectTab = ::navigateTab

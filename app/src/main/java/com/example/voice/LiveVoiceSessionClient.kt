@@ -65,6 +65,8 @@ class LiveVoiceSessionClient(
     private val lastActivityAtMs = AtomicLong(0L)
     private var reconnectAttempts = 0
     private var currentAccessKey: String = ""
+    private var currentUserTurnId: String = "voice_user_init"
+    private var currentAssistantTurnId: String = "voice_ai_init"
 
     fun startSession(accessKey: String) {
         if (isActiveSession.getAndSet(true)) return
@@ -72,6 +74,8 @@ class LiveVoiceSessionClient(
         isClosingIntentionally.set(false)
         isSetupComplete.set(false)
         reconnectAttempts = 0
+        currentUserTurnId = "voice_user_${System.currentTimeMillis()}"
+        currentAssistantTurnId = "voice_ai_${System.currentTimeMillis()}"
         lastActivityAtMs.set(System.currentTimeMillis())
 
         stateHolder.update {
@@ -187,7 +191,18 @@ class LiveVoiceSessionClient(
         val facts = memoryRepository.getMemoryFactsOnce()
         val settings = preferences.currentSettings()
 
-        val systemInstruction = UltronCoreConfig.buildSystemInstruction(profile, facts)
+        val recentChatContext = stateHolder.chatMessages.value.takeLast(6)
+        val systemInstruction = buildString {
+            append(UltronCoreConfig.buildSystemInstruction(profile, facts))
+            if (recentChatContext.isNotEmpty()) {
+                appendLine()
+                appendLine("RECENT CHAT CONTEXT:")
+                recentChatContext.forEach { msg ->
+                    val speaker = if (msg.role == ChatRole.USER) "Operator" else "Ultron"
+                    appendLine("$speaker: ${msg.text.take(200)}")
+                }
+            }
+        }
         val voiceName = UltronCoreConfig.mapVoiceSelection(settings.selectedVoice)
 
         val toolsArray = JSONArray().apply {
@@ -262,6 +277,12 @@ class LiveVoiceSessionClient(
                 ?.let { userText ->
                     lastActivityAtMs.set(System.currentTimeMillis())
                     stateHolder.update { it.copy(transcriptLine = "“$userText”") }
+                    stateHolder.appendOrUpdateTurnMessage(
+                        turnId = currentUserTurnId,
+                        role = ChatRole.USER,
+                        chunk = userText,
+                        isVoice = true
+                    )
                 }
 
             serverContent.optJSONObject("outputTranscription")?.optString("text")
@@ -269,6 +290,12 @@ class LiveVoiceSessionClient(
                 ?.let { replyText ->
                     lastActivityAtMs.set(System.currentTimeMillis())
                     stateHolder.update { it.copy(transcriptLine = replyText) }
+                    stateHolder.appendOrUpdateTurnMessage(
+                        turnId = currentAssistantTurnId,
+                        role = ChatRole.ULTRON,
+                        chunk = replyText,
+                        isVoice = true
+                    )
                 }
 
             val modelTurn = serverContent.optJSONObject("modelTurn")
@@ -292,6 +319,9 @@ class LiveVoiceSessionClient(
 
             if (serverContent.optBoolean("turnComplete", false)) {
                 lastActivityAtMs.set(System.currentTimeMillis())
+                val now = System.currentTimeMillis()
+                currentUserTurnId = "voice_user_$now"
+                currentAssistantTurnId = "voice_ai_$now"
                 stateHolder.update {
                     it.copy(
                         faceMode = UltronFaceMode.LISTENING,

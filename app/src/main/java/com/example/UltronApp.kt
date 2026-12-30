@@ -6,6 +6,7 @@ import com.example.agent.AutonomousReActLoop
 import com.example.agent.GuardedShellExecutor
 import com.example.agent.MultimodalInputPipeline
 import com.example.agent.PrivilegeDetector
+import com.example.agent.UltronChatClient
 import com.example.data.db.UltronDatabase
 import com.example.data.db.UltronMemoryRepository
 import com.example.data.files.FilesRepository
@@ -51,6 +52,8 @@ class UltronApp : Application() {
         private set
     lateinit var toolExecutor: UltronToolExecutor
         private set
+    lateinit var chatClient: UltronChatClient
+        private set
     lateinit var voiceStateHolder: VoiceSessionStateHolder
         private set
     lateinit var keyValidator: CoreAccessKeyValidator
@@ -94,6 +97,14 @@ class UltronApp : Application() {
             appRegistry = appRegistry,
             privilegeDetector = privilegeDetector,
             autonomousLoop = autonomousLoop
+        )
+        chatClient = UltronChatClient(
+            keystoreVault = keystoreVault,
+            memoryRepository = memoryRepository,
+            preferences = preferences,
+            toolExecutor = toolExecutor,
+            multimodalPipeline = multimodalPipeline,
+            privilegeDetector = privilegeDetector
         )
         voiceStateHolder = VoiceSessionStateHolder()
         keyValidator = CoreAccessKeyValidator()
