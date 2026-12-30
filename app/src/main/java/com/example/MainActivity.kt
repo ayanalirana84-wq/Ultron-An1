@@ -1,13 +1,23 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -31,6 +41,7 @@ import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.UltronTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 object UltronRoutes {
@@ -46,26 +57,43 @@ object UltronRoutes {
 }
 
 class MainActivity : ComponentActivity() {
+    private val latestShareIntent = MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        latestShareIntent.value = intent
         setContent {
             UltronTheme {
-                UltronRootApp()
+                val shareIntent by latestShareIntent.collectAsStateWithLifecycle()
+                UltronRootApp(incomingIntent = shareIntent)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestShareIntent.value = intent
     }
 }
 
 @Composable
 fun UltronRootApp(
+    incomingIntent: Intent? = null,
     viewModel: UltronViewModel = viewModel()
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(incomingIntent) {
+        if (incomingIntent != null) {
+            viewModel.handleIncomingShareIntent(incomingIntent)
+        }
+    }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val profile by viewModel.operatorProfile.collectAsStateWithLifecycle()
@@ -78,6 +106,13 @@ fun UltronRootApp(
     val isValidatingKey by viewModel.isValidatingKey.collectAsStateWithLifecycle()
     val keyError by viewModel.keyError.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+    val privilegeSnapshot by viewModel.privilegeSnapshot.collectAsStateWithLifecycle()
+    val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
+    val dryRunEnabled by viewModel.dryRunEnabled.collectAsStateWithLifecycle()
+    val allowRootEnabled by viewModel.allowRootEnabled.collectAsStateWithLifecycle()
+    val agentSteps by viewModel.agentSteps.collectAsStateWithLifecycle()
+    val isAgentRunning by viewModel.isAgentRunning.collectAsStateWithLifecycle()
+    val lastAgentReport by viewModel.lastAgentReport.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissions()
@@ -100,7 +135,23 @@ fun UltronRootApp(
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
-            startDestination = UltronRoutes.SPLASH
+            startDestination = UltronRoutes.SPLASH,
+            enterTransition = {
+                slideInHorizontally(animationSpec = tween(280)) { (it * 0.25f).toInt() } +
+                    fadeIn(animationSpec = tween(240))
+            },
+            exitTransition = {
+                slideOutHorizontally(animationSpec = tween(260)) { -(it * 0.14f).toInt() } +
+                    fadeOut(animationSpec = tween(200))
+            },
+            popEnterTransition = {
+                slideInHorizontally(animationSpec = tween(280)) { -(it * 0.20f).toInt() } +
+                    fadeIn(animationSpec = tween(240))
+            },
+            popExitTransition = {
+                slideOutHorizontally(animationSpec = tween(260)) { (it * 0.25f).toInt() } +
+                    fadeOut(animationSpec = tween(200))
+            }
         ) {
             composable(UltronRoutes.SPLASH) {
                 SplashScreen(
@@ -177,10 +228,24 @@ fun UltronRootApp(
                     operatorProfile = profile,
                     voiceState = voiceState,
                     latestActivity = activityLogs.firstOrNull(),
+                    privilegeSnapshot = privilegeSnapshot,
+                    pendingAttachments = pendingAttachments,
+                    dryRunEnabled = dryRunEnabled,
+                    allowRootEnabled = allowRootEnabled,
+                    agentSteps = agentSteps,
+                    isAgentRunning = isAgentRunning,
+                    lastAgentReport = lastAgentReport,
                     onStartService = { viewModel.startVoiceServiceIfReady() },
                     onOrbClick = { viewModel.onOrbTapped() },
                     onToggleListening = { viewModel.toggleListeningService() },
                     onOpenActivityLog = { navigateTab(MainTab.SETTINGS) },
+                    onAttachUri = { uri, isShot -> viewModel.attachUri(uri, isShot) },
+                    onCaptureScreen = { viewModel.attachCapturedScreenshot() },
+                    onRemoveAttachment = { id -> viewModel.removeAttachment(id) },
+                    onToggleDryRun = { viewModel.toggleDryRun() },
+                    onToggleAllowRoot = { viewModel.toggleAllowRoot() },
+                    onSubmitTask = { goal -> viewModel.submitMultimodalTask(goal) },
+                    onDismissReport = { viewModel.clearAgentReport() },
                     onSelectTab = ::navigateTab
                 )
             }
@@ -241,12 +306,18 @@ fun UltronRootApp(
             }
         }
 
-        pendingConfirmation?.let { req ->
-            ActionConfirmScreen(
-                request = req,
-                onConfirm = { viewModel.resolveConfirmation(true) },
-                onCancel = { viewModel.resolveConfirmation(false) }
-            )
+        AnimatedVisibility(
+            visible = pendingConfirmation != null,
+            enter = slideInVertically(animationSpec = tween(280)) { it / 2 } + fadeIn(tween(220)),
+            exit = slideOutVertically(animationSpec = tween(220)) { it / 2 } + fadeOut(tween(180))
+        ) {
+            pendingConfirmation?.let { req ->
+                ActionConfirmScreen(
+                    request = req,
+                    onConfirm = { viewModel.resolveConfirmation(true) },
+                    onCancel = { viewModel.resolveConfirmation(false) }
+                )
+            }
         }
     }
 }

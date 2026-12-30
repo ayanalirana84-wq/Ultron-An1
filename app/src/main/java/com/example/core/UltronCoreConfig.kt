@@ -7,6 +7,7 @@ import com.example.data.db.OperatorProfile
 object UltronCoreConfig {
     // Kept in a single config constant; never surfaced in UI, notifications, logs, or errors.
     const val LIVE_SESSION_ENGINE_ID = "gemini-live-1"
+    const val TEXT_GROUNDING_ENGINE_ID = "gemini-2.5-flash"
 
     const val SILENCE_TIMEOUT_MS = 20_000L
     const val INPUT_SAMPLE_RATE_HZ = 16_000
@@ -19,6 +20,10 @@ object UltronCoreConfig {
 
     fun buildKeyVerifyUrl(accessKey: String): String {
         return "https://$ENDPOINT_HOST$VERIFY_PATH?key=$accessKey"
+    }
+
+    fun buildGenerateContentUrl(accessKey: String): String {
+        return "https://$ENDPOINT_HOST$VERIFY_PATH/$TEXT_GROUNDING_ENGINE_ID:generateContent?key=$accessKey"
     }
 
     fun buildLiveSessionSocketUrl(accessKey: String): String {

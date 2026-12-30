@@ -30,6 +30,18 @@ data class ActivityLogEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "action_traces")
+data class ActionTraceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val appPackage: String,
+    val subGoalKey: String,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val encryptedStepsJson: String,
+    val successCount: Int = 1,
+    val lastUsedAt: Long = System.currentTimeMillis()
+)
+
 data class OperatorProfile(
     val fullName: String,
     val callName: String,
@@ -51,4 +63,15 @@ data class ActivityLogEntry(
     val detail: String,
     val status: String,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ActionTrace(
+    val id: Long = 0,
+    val appPackage: String,
+    val subGoalKey: String,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val stepsJson: String,
+    val successCount: Int,
+    val lastUsedAt: Long
 )

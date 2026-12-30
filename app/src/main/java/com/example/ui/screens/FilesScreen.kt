@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -45,6 +45,7 @@ import com.example.ui.theme.UltronCardBg
 import com.example.ui.theme.UltronCrimsonBright
 import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
+import com.example.ui.theme.iosStaggeredEnter
 import kotlinx.coroutines.launch
 
 @Composable
@@ -432,7 +433,7 @@ fun FilesScreen(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filesState.entries, key = { it.path }) { entry ->
+                        itemsIndexed(filesState.entries, key = { _, it -> it.path }) { idx, entry ->
                             val actionLabel = when {
                                 entry.isDirectory -> "Open"
                                 entry.isTextEditable -> "Edit"
@@ -460,6 +461,7 @@ fun FilesScreen(
                                         }
                                     }
                                 },
+                                modifier = Modifier.iosStaggeredEnter(idx),
                                 testTag = "file_item_${entry.name}"
                             )
                         }

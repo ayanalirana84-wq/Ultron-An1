@@ -18,6 +18,12 @@ import android.telephony.SmsManager
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.agent.AppCapabilityRegistry
+import com.example.agent.AutonomousReActLoop
+import com.example.agent.ExecutionMode
+import com.example.agent.PrivilegeDetector
+import com.example.agent.TaskConstraints
+import com.example.agent.UnifiedTaskPayload
 import com.example.core.UltronLog
 import com.example.data.db.UltronMemoryRepository
 import com.example.data.files.FilesRepository
@@ -40,7 +46,10 @@ class UltronToolExecutor(
     private val deviceInfoProvider: DeviceInfoProvider,
     private val confirmationManager: ConfirmationManager,
     private val preferences: UltronPreferences,
-    private val shizukuController: ShizukuController
+    private val shizukuController: ShizukuController,
+    private val appRegistry: AppCapabilityRegistry,
+    private val privilegeDetector: PrivilegeDetector,
+    private val autonomousLoop: AutonomousReActLoop
 ) {
 
     fun buildFunctionDeclarations(): JSONArray {
@@ -203,6 +212,61 @@ class UltronToolExecutor(
                 mapOf("filename" to prop("string", "Optional filename e.g. screen.png"))))
             put(fn("shizuku_shell", "Run an ADB/privileged shell command via Shizuku. Always asks confirmation.",
                 mapOf("command" to prop("string", "Shell command to run")), listOf("command")))
+
+            // Strict autonomous agent & capability registry contract tools
+            put(fn("open_target", "Open an app or direct sub-screen target (e.g. YouTube Downloads, Files home, Settings Wi-Fi).",
+                mapOf(
+                    "target" to prop("string", "App or target name"),
+                    "sub_screen" to prop("string", "Optional sub-screen key like downloads, library, home, wifi"),
+                    "package_name" to prop("string", "Optional explicit package ID")
+                ), listOf("target")))
+            put(fn("inspect_ui", "Inspect live UI tree and optionally capture a screen snapshot.",
+                mapOf("include_screenshot" to prop("boolean", "true to capture screen image"))))
+            put(fn("tap", "Tap UI element by text/label, node index, or x/y coordinates.",
+                mapOf(
+                    "query" to prop("string", "Visible label or description"),
+                    "index" to prop("integer", "Node index"),
+                    "x" to prop("number", "X coordinate"),
+                    "y" to prop("number", "Y coordinate")
+                )))
+            put(fn("swipe", "Swipe screen by direction or start/end coordinates.",
+                mapOf(
+                    "direction" to prop("string", "up, down, left, right"),
+                    "x1" to prop("number", "Start X"),
+                    "y1" to prop("number", "Start Y"),
+                    "x2" to prop("number", "End X"),
+                    "y2" to prop("number", "End Y")
+                )))
+            put(fn("write_file", "Create or overwrite a text file or folder.",
+                mapOf(
+                    "path" to prop("string", "File or folder path"),
+                    "content" to prop("string", "File text content"),
+                    "is_folder" to prop("boolean", "true to create folder")
+                ), listOf("path")))
+            put(fn("attach_file", "Share or attach a local file with another app.",
+                mapOf(
+                    "path" to prop("string", "File path"),
+                    "target_app" to prop("string", "Optional target app name or package")
+                ), listOf("path")))
+            put(fn("run_shell", "Run a guarded Shizuku or authorized root shell command.",
+                mapOf(
+                    "command" to prop("string", "Shell command"),
+                    "use_root" to prop("boolean", "true to run via su when authorized"),
+                    "dry_run" to prop("boolean", "true to simulate without executing")
+                ), listOf("command")))
+            put(fn("wait_for_state", "Wait for expected text or package to appear on screen.",
+                mapOf(
+                    "expected_text" to prop("string", "Text expected on screen"),
+                    "expected_package" to prop("string", "Package ID expected"),
+                    "timeout_ms" to prop("integer", "Timeout in ms")
+                )))
+            put(fn("ask_user", "Pause and ask the operator a clarifying or confirmation question.",
+                mapOf("question" to prop("string", "Question for the operator")), listOf("question")))
+            put(fn("run_autonomous_goal", "Execute a multi-step goal autonomously with observe-act-verify and self-correction.",
+                mapOf(
+                    "goal" to prop("string", "Full multi-step objective"),
+                    "dry_run" to prop("boolean", "true to preview without side effects")
+                ), listOf("goal")))
         }
     }
 
@@ -263,6 +327,42 @@ class UltronToolExecutor(
                 "shizuku_setting" -> handleShizukuSetting(args)
                 "shizuku_screenshot" -> handleShizukuScreenshot(args)
                 "shizuku_shell" -> handleShizukuShell(args)
+
+                "open_target",
+                "inspect_ui",
+                "tap",
+                "swipe",
+                "write_file",
+                "attach_file",
+                "wait_for_state",
+                "ask_user" -> autonomousLoop.executeContractTool(name, args)
+
+                "run_shell" -> autonomousLoop.executeContractTool(
+                    name,
+                    args,
+                    TaskConstraints(
+                        allowRoot = args.optBoolean("use_root", false),
+                        dryRun = args.optBoolean("dry_run", false)
+                    )
+                )
+
+                "run_autonomous_goal" -> {
+                    val goal = args.optString("goal")
+                    val dryRun = args.optBoolean("dry_run", false)
+                    val report = autonomousLoop.run(
+                        UnifiedTaskPayload(
+                            goal = goal,
+                            constraints = TaskConstraints(dryRun = dryRun),
+                            executionMode = ExecutionMode.VOICE_LIVE
+                        )
+                    )
+                    JSONObject().apply {
+                        put("status", if (report.success) "ok" else "error")
+                        put("message", report.summary)
+                        put("verified_state", report.verifiedScreenOrFile)
+                        if (report.blocker != null) put("blocker", report.blocker)
+                    }
+                }
 
                 else -> err("Unknown action: $name")
             }

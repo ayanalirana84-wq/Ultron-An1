@@ -1,10 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +63,7 @@ import com.example.ui.theme.UltronSuccessBg
 import com.example.ui.theme.UltronSuccessText
 import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
+import com.example.ui.theme.iosPressScale
 
 @Composable
 fun UltronBackground(
@@ -141,6 +150,7 @@ fun UltronCardRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (onRowClick != null) Modifier.iosPressScale(0.98f) else Modifier)
             .clip(shape)
             .background(UltronCardBg)
             .border(1.dp, UltronCardBorder, shape)
@@ -191,12 +201,19 @@ fun UltronPillBadgeButton(
     isSuccessState: Boolean = false,
     testTag: String = ""
 ) {
-    val bg = if (isSuccessState) UltronSuccessBg else UltronPillBg
-    val fg = if (isSuccessState) UltronSuccessText else UltronPillText
+    val bg by animateColorAsState(
+        targetValue = if (isSuccessState) UltronSuccessBg else UltronPillBg,
+        label = "pill_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (isSuccessState) UltronSuccessText else UltronPillText,
+        label = "pill_fg"
+    )
 
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
+            .iosPressScale(0.93f)
             .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
@@ -241,6 +258,7 @@ fun UltronPrimaryButton(
         contentPadding = PaddingValues(vertical = 16.dp),
         modifier = modifier
             .fillMaxWidth()
+            .iosPressScale(0.97f)
             .height(56.dp)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -273,6 +291,7 @@ fun UltronOutlinedButton(
         contentPadding = PaddingValues(vertical = 16.dp),
         modifier = modifier
             .fillMaxWidth()
+            .iosPressScale(0.97f)
             .height(56.dp)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -300,7 +319,10 @@ fun UltronBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(50)
-    Row(
+    val tabs = MainTab.entries
+    val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
@@ -308,31 +330,61 @@ fun UltronBottomNavBar(
             .clip(shape)
             .background(UltronNavBg)
             .border(1.dp, UltronNavBorder, shape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
-        MainTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(50))
-                    .clickable { onSelectTab(tab) }
-                    .testTag(tab.tag)
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = tab.label,
-                    color = if (selected) UltronCrimsonBright else UltronTextMuted,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 15.sp
-                    ),
-                    maxLines = 1
+        val tabWidth = maxWidth / tabs.size
+        val indicatorOffset by animateDpAsState(
+            targetValue = tabWidth * selectedIndex,
+            animationSpec = spring(
+                dampingRatio = 0.74f,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "ios_nav_pill"
+        )
+
+        // Sliding iOS pill indicator
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(tabWidth)
+                .height(44.dp)
+                .padding(horizontal = 2.dp)
+                .clip(RoundedCornerShape(50))
+                .background(UltronPillBg.copy(alpha = 0.92f))
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { tab ->
+                val selected = tab == selectedTab
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) UltronCrimsonBright else UltronTextMuted,
+                    label = "nav_tab_color"
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .iosPressScale(0.94f)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onSelectTab(tab) }
+                        .testTag(tab.tag)
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = textColor,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 15.sp
+                        ),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

@@ -1,9 +1,16 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.UltronApp
+import com.example.agent.AgentExecutionReport
+import com.example.agent.AgentStepReport
+import com.example.agent.ExecutionMode
+import com.example.agent.PrivilegeSnapshot
+import com.example.agent.TaskAttachment
 import com.example.core.UltronCoreConfig
 import com.example.data.db.ActivityLogEntry
 import com.example.data.db.MemoryFact
@@ -13,6 +20,7 @@ import com.example.data.files.FileEntry
 import com.example.data.prefs.UltronSettingsState
 import com.example.permissions.PermissionStatusItem
 import com.example.services.ShizukuConnectionState
+import com.example.services.UltronAccessibilityService
 import com.example.services.UltronVoiceService
 import com.example.tools.ConfirmationRequest
 import com.example.voice.KeyValidationResult
@@ -67,6 +75,22 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     val shizukuState: StateFlow<ShizukuConnectionState> = app.shizukuController.state
 
+    val privilegeSnapshot: StateFlow<PrivilegeSnapshot> = app.privilegeDetector.snapshot
+    val agentSteps: StateFlow<List<AgentStepReport>> = app.autonomousLoop.steps
+    val isAgentRunning: StateFlow<Boolean> = app.autonomousLoop.isRunning
+
+    private val _pendingAttachments = MutableStateFlow<List<TaskAttachment>>(emptyList())
+    val pendingAttachments: StateFlow<List<TaskAttachment>> = _pendingAttachments.asStateFlow()
+
+    private val _dryRunEnabled = MutableStateFlow(false)
+    val dryRunEnabled: StateFlow<Boolean> = _dryRunEnabled.asStateFlow()
+
+    private val _allowRootEnabled = MutableStateFlow(false)
+    val allowRootEnabled: StateFlow<Boolean> = _allowRootEnabled.asStateFlow()
+
+    private val _lastAgentReport = MutableStateFlow<AgentExecutionReport?>(null)
+    val lastAgentReport: StateFlow<AgentExecutionReport?> = _lastAgentReport.asStateFlow()
+
     private val _permissionStatuses = MutableStateFlow(permissionManager.getAllStatuses())
     val permissionStatuses: StateFlow<List<PermissionStatusItem>> = _permissionStatuses.asStateFlow()
 
@@ -83,6 +107,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         refreshFiles()
+        refreshPrivileges()
     }
 
     suspend fun resolveStartDestination(): StartDestination {
@@ -129,6 +154,110 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         app.shizukuController.refreshState()
         app.shizukuController.bindIfReady()
         _permissionStatuses.value = permissionManager.getAllStatuses()
+        refreshPrivileges()
+    }
+
+    fun refreshPrivileges() {
+        viewModelScope.launch {
+            app.privilegeDetector.refresh()
+        }
+    }
+
+    fun handleIncomingShareIntent(intent: Intent?) {
+        intent ?: return
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        viewModelScope.launch {
+            val shared = app.multimodalPipeline.extractUrisFromShareIntent(intent)
+            if (shared.isNotEmpty()) {
+                _pendingAttachments.value = (_pendingAttachments.value + shared).distinctBy { it.uriString }
+                app.memoryRepository.logActivity("Attached ${shared.size} shared item(s)")
+            }
+        }
+    }
+
+    fun attachUri(uri: Uri, isScreenshot: Boolean = false) {
+        viewModelScope.launch {
+            app.multimodalPipeline.ingestUri(uri, forceScreenshotKind = isScreenshot).onSuccess { att ->
+                _pendingAttachments.value = _pendingAttachments.value + att
+            }
+        }
+    }
+
+    fun attachCapturedScreenshot() {
+        viewModelScope.launch {
+            val out = File(app.cacheDir, "ultron_shot_${System.currentTimeMillis()}.png")
+            val svc = UltronAccessibilityService.instance
+            val captured = when {
+                svc != null -> svc.captureScreenshotToFile(out)
+                app.shizukuController.state.value.isReady ->
+                    app.shizukuController.captureScreenshot(out.absolutePath).getOrNull()?.isSuccess == true
+                else -> false
+            }
+            if (captured && out.exists()) {
+                val att = app.multimodalPipeline.ingestLocalFile(out, "image/png", isScreenshot = true)
+                _pendingAttachments.value = _pendingAttachments.value + att
+            } else {
+                _lastAgentReport.value = AgentExecutionReport(
+                    success = false,
+                    summary = "Enable Screen control or Shizuku to capture the current screen.",
+                    verifiedScreenOrFile = "No screenshot captured",
+                    blocker = "Screen capture permission inactive"
+                )
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun toggleDryRun() {
+        _dryRunEnabled.value = !_dryRunEnabled.value
+    }
+
+    fun toggleAllowRoot() {
+        _allowRootEnabled.value = !_allowRootEnabled.value
+    }
+
+    fun clearAgentReport() {
+        _lastAgentReport.value = null
+    }
+
+    fun submitMultimodalTask(goal: String) {
+        val attachments = _pendingAttachments.value
+        if (goal.isBlank() && attachments.isEmpty()) return
+        if (app.autonomousLoop.isRunning.value) return
+
+        val payload = app.multimodalPipeline.normalizeRequest(
+            goal = goal,
+            attachments = attachments,
+            allowRoot = _allowRootEnabled.value,
+            dryRun = _dryRunEnabled.value,
+            executionMode = ExecutionMode.AUTONOMOUS_AGENT
+        )
+        viewModelScope.launch {
+            app.voiceStateHolder.update {
+                it.copy(
+                    faceMode = UltronFaceMode.THINKING,
+                    statusHeadline = "Executing",
+                    transcriptLine = goal.ifBlank { "Analyzing ${attachments.size} attachment(s)..." },
+                    noticeMessage = null
+                )
+            }
+            val report = app.autonomousLoop.run(payload)
+            _lastAgentReport.value = report
+            if (report.success) {
+                _pendingAttachments.value = emptyList()
+            }
+            app.voiceStateHolder.update {
+                it.copy(
+                    faceMode = UltronFaceMode.IDLE,
+                    statusHeadline = if (report.success) "Verified" else "Standby",
+                    transcriptLine = report.summary,
+                    noticeMessage = if (!report.success) report.blocker else null
+                )
+            }
+        }
     }
 
     fun requestShizukuConnection() {

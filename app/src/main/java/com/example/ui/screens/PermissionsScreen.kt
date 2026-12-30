@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +37,7 @@ import com.example.ui.components.UltronInfoDialog
 import com.example.ui.components.UltronPrimaryButton
 import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
+import com.example.ui.theme.iosStaggeredEnter
 
 @Composable
 fun PermissionsScreen(
@@ -149,7 +150,7 @@ fun PermissionsScreen(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(statuses, key = { it.kind.name }) { item ->
+                itemsIndexed(statuses, key = { _, it -> it.kind.name }) { idx, item ->
                     UltronCardRow(
                         title = item.kind.title,
                         actionLabel = if (item.isGranted) "Allowed" else "Allow",
@@ -161,6 +162,7 @@ fun PermissionsScreen(
                                 pendingReasonKind = item.kind
                             }
                         },
+                        modifier = Modifier.iosStaggeredEnter(idx),
                         testTag = "perm_${item.kind.name.lowercase()}"
                     )
                 }

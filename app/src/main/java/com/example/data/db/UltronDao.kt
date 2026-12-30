@@ -41,4 +41,24 @@ interface UltronDao {
 
     @Query("DELETE FROM activity_logs")
     suspend fun clearActivityLogs()
+
+    @Query(
+        "SELECT * FROM action_traces WHERE appPackage = :pkg AND subGoalKey = :subGoal " +
+            "AND screenWidth = :width AND screenHeight = :height LIMIT 1"
+    )
+    suspend fun findActionTrace(
+        pkg: String,
+        subGoal: String,
+        width: Int,
+        height: Int
+    ): ActionTraceEntity?
+
+    @Query("SELECT * FROM action_traces ORDER BY lastUsedAt DESC LIMIT 50")
+    suspend fun getRecentTraces(): List<ActionTraceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertActionTrace(trace: ActionTraceEntity): Long
+
+    @Query("DELETE FROM action_traces")
+    suspend fun clearActionTraces()
 }

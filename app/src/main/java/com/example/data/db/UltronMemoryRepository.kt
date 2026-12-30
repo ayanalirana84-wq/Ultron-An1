@@ -108,6 +108,54 @@ class UltronMemoryRepository(
         dao.clearActivityLogs()
     }
 
+    suspend fun findActionTrace(
+        appPackage: String,
+        subGoal: String,
+        width: Int,
+        height: Int
+    ): ActionTrace? {
+        val normalizedGoal = normalizeSubGoal(subGoal)
+        return dao.findActionTrace(appPackage, normalizedGoal, width, height)?.let { entity ->
+            ActionTrace(
+                id = entity.id,
+                appPackage = entity.appPackage,
+                subGoalKey = entity.subGoalKey,
+                screenWidth = entity.screenWidth,
+                screenHeight = entity.screenHeight,
+                stepsJson = vault.decrypt(entity.encryptedStepsJson) ?: "[]",
+                successCount = entity.successCount,
+                lastUsedAt = entity.lastUsedAt
+            )
+        }
+    }
+
+    suspend fun saveActionTrace(
+        appPackage: String,
+        subGoal: String,
+        width: Int,
+        height: Int,
+        stepsJson: String
+    ) {
+        val normalizedGoal = normalizeSubGoal(subGoal)
+        val existing = dao.findActionTrace(appPackage, normalizedGoal, width, height)
+        dao.upsertActionTrace(
+            ActionTraceEntity(
+                id = existing?.id ?: 0L,
+                appPackage = appPackage,
+                subGoalKey = normalizedGoal,
+                screenWidth = width,
+                screenHeight = height,
+                encryptedStepsJson = vault.encrypt(stepsJson),
+                successCount = (existing?.successCount ?: 0) + 1,
+                lastUsedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private fun normalizeSubGoal(raw: String): String {
+        return raw.trim().lowercase().replace(Regex("\\s+"), " ").take(96)
+    }
+
     private fun decryptProfile(entity: OperatorProfileEntity): OperatorProfile {
         return OperatorProfile(
             fullName = vault.decrypt(entity.encryptedFullName) ?: "",

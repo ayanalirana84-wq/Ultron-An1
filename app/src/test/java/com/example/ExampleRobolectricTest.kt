@@ -3,21 +3,30 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.agent.AppCapabilityRegistry
+import com.example.agent.AttachmentKind
+import com.example.agent.ExecutionMode
+import com.example.agent.GuardedShellExecutor
+import com.example.agent.MultimodalInputPipeline
 import com.example.core.UltronCoreConfig
 import com.example.data.db.OperatorProfile
 import com.example.data.db.UltronDatabase
 import com.example.data.db.UltronMemoryRepository
 import com.example.data.files.FilesRepository
 import com.example.security.KeystoreVault
+import com.example.services.ShizukuController
+import com.example.tools.ConfirmationManager
 import com.example.voice.OnDeviceWakeWordDetector
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -48,7 +57,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun encryptedRoomRepositorySavesAndReadsProfileAndFacts() = runTest {
+    fun encryptedRoomRepositorySavesAndReadsProfileFactsAndTraces() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val vault = KeystoreVault(context)
         val db = Room.inMemoryDatabaseBuilder(context, UltronDatabase::class.java)
@@ -73,6 +82,24 @@ class ExampleRobolectricTest {
             assertTrue(repo.getMemoryFactsOnce().any { it.id == factId })
             repo.deleteMemoryFact(factId)
             assertFalse(repo.getMemoryFactsOnce().any { it.id == factId })
+
+            // Verify encrypted ActionTrace v2 cache
+            repo.saveActionTrace(
+                appPackage = "com.google.android.youtube",
+                subGoal = "Open YouTube Downloads",
+                width = 1080,
+                height = 2400,
+                stepsJson = """[{"tool":"tap","args":{"query":"Downloads"}}]"""
+            )
+            val cached = repo.findActionTrace(
+                appPackage = "com.google.android.youtube",
+                subGoal = "  open   youtube downloads ",
+                width = 1080,
+                height = 2400
+            )
+            assertNotNull(cached)
+            assertEquals(1, cached?.successCount)
+            assertTrue(cached?.stepsJson?.contains("Downloads") == true)
         } finally {
             db.close()
         }
@@ -100,5 +127,69 @@ class ExampleRobolectricTest {
         assertTrue(prompt.contains("ULTRON"))
         assertTrue(prompt.contains("Ayan"))
         assertTrue(prompt.contains("RonzLabs"))
+    }
+
+    @Test
+    fun multimodalPipelineNormalizesAttachmentsAndConstraints() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pipeline = MultimodalInputPipeline(context)
+        val sampleFile = File(context.cacheDir, "shot.png").apply { writeText("png-bytes") }
+        val att = pipeline.ingestLocalFile(sampleFile, "image/png", isScreenshot = true)
+        assertEquals(AttachmentKind.SCREENSHOT, att.kind)
+
+        val payload = pipeline.normalizeRequest(
+            goal = "  Open YouTube Downloads  ",
+            attachments = listOf(att),
+            allowRoot = false,
+            dryRun = true,
+            executionMode = ExecutionMode.AUTONOMOUS_AGENT
+        )
+        assertEquals("Open YouTube Downloads", payload.goal)
+        assertEquals(1, payload.attachments.size)
+        assertTrue(payload.constraints.dryRun)
+        assertFalse(payload.constraints.allowRoot)
+    }
+
+    @Test
+    fun appCapabilityRegistryResolvesSubScreenTargets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = AppCapabilityRegistry(context)
+
+        val (ytCap, ytDownloads) = registry.findCapabilityForTarget("open YouTube Downloads")
+        assertEquals("YouTube", ytCap?.displayName)
+        assertEquals("downloads", ytDownloads?.key)
+
+        val (settingsCap, wifiSub) = registry.findCapabilityForTarget("open Settings wifi")
+        assertEquals("Settings", settingsCap?.displayName)
+        assertEquals("wifi", wifiSub?.key)
+        assertNotNull(registry.buildTargetIntent("open Settings wifi"))
+    }
+
+    @Test
+    fun guardedShellExecutorRespectsDryRunAndSecurityBlocklist() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vault = KeystoreVault(context)
+        val db = Room.inMemoryDatabaseBuilder(context, UltronDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = UltronMemoryRepository(db.ultronDao(), vault)
+            val executor = GuardedShellExecutor(
+                shizukuController = ShizukuController(context),
+                memoryRepository = repo,
+                confirmationManager = ConfirmationManager()
+            )
+            val blocked = executor.execute("cat /data/misc/keystore/user_0", useRoot = true, dryRun = false, allowRoot = true)
+            assertTrue(blocked.isFailure)
+
+            val rootDisabled = executor.execute("ls /sdcard", useRoot = true, dryRun = false, allowRoot = false)
+            assertTrue(rootDisabled.isFailure)
+
+            val dry = executor.execute("ls /sdcard", useRoot = false, dryRun = true, allowRoot = false)
+            assertTrue(dry.isSuccess)
+            assertTrue(dry.getOrThrow().stdout.contains("DRY RUN"))
+        } finally {
+            db.close()
+        }
     }
 }

@@ -3,15 +3,20 @@ package com.example.services
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.core.UltronLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 data class ScreenNodeSnapshot(
@@ -234,6 +239,57 @@ class UltronAccessibilityService : AccessibilityService() {
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
     fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    fun getScreenDimensions(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return Pair(dm.widthPixels, dm.heightPixels)
+    }
+
+    suspend fun captureScreenshotToFile(outputFile: File): Boolean = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext false
+        val deferred = CompletableDeferred<Boolean>()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
+                        val colorSpace = screenshot.colorSpace
+                        try {
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                            if (hwBitmap == null) {
+                                deferred.complete(false)
+                                return
+                            }
+                            val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBitmap.recycle()
+                            outputFile.parentFile?.mkdirs()
+                            FileOutputStream(outputFile).use { out ->
+                                softBitmap.compress(Bitmap.CompressFormat.PNG, 90, out)
+                            }
+                            softBitmap.recycle()
+                            deferred.complete(outputFile.exists() && outputFile.length() > 0L)
+                        } catch (t: Throwable) {
+                            UltronLog.e("Screenshot encoding failed", t)
+                            deferred.complete(false)
+                        } finally {
+                            buffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        UltronLog.w("Accessibility screenshot failed code=$errorCode")
+                        deferred.complete(false)
+                    }
+                }
+            )
+            deferred.await()
+        } catch (t: Throwable) {
+            UltronLog.e("Accessibility screenshot unavailable", t)
+            false
+        }
+    }
 
     private fun findNodeByBounds(node: AccessibilityNodeInfo?, target: Rect): AccessibilityNodeInfo? {
         if (node == null) return null

@@ -1,6 +1,11 @@
 package com.example
 
 import android.app.Application
+import com.example.agent.AppCapabilityRegistry
+import com.example.agent.AutonomousReActLoop
+import com.example.agent.GuardedShellExecutor
+import com.example.agent.MultimodalInputPipeline
+import com.example.agent.PrivilegeDetector
 import com.example.data.db.UltronDatabase
 import com.example.data.db.UltronMemoryRepository
 import com.example.data.files.FilesRepository
@@ -34,6 +39,16 @@ class UltronApp : Application() {
         private set
     lateinit var deviceInfoProvider: DeviceInfoProvider
         private set
+    lateinit var privilegeDetector: PrivilegeDetector
+        private set
+    lateinit var guardedShellExecutor: GuardedShellExecutor
+        private set
+    lateinit var appRegistry: AppCapabilityRegistry
+        private set
+    lateinit var multimodalPipeline: MultimodalInputPipeline
+        private set
+    lateinit var autonomousLoop: AutonomousReActLoop
+        private set
     lateinit var toolExecutor: UltronToolExecutor
         private set
     lateinit var voiceStateHolder: VoiceSessionStateHolder
@@ -52,6 +67,22 @@ class UltronApp : Application() {
         permissionManager = PermissionManager(this, shizukuController)
         confirmationManager = ConfirmationManager()
         deviceInfoProvider = DeviceInfoProvider(this)
+        privilegeDetector = PrivilegeDetector(shizukuController)
+        guardedShellExecutor = GuardedShellExecutor(shizukuController, memoryRepository, confirmationManager)
+        appRegistry = AppCapabilityRegistry(this)
+        multimodalPipeline = MultimodalInputPipeline(this)
+        autonomousLoop = AutonomousReActLoop(
+            context = this,
+            keystoreVault = keystoreVault,
+            memoryRepository = memoryRepository,
+            filesRepository = filesRepository,
+            shizukuController = shizukuController,
+            privilegeDetector = privilegeDetector,
+            guardedShellExecutor = guardedShellExecutor,
+            appRegistry = appRegistry,
+            multimodalPipeline = multimodalPipeline,
+            confirmationManager = confirmationManager
+        )
         toolExecutor = UltronToolExecutor(
             context = this,
             memoryRepository = memoryRepository,
@@ -59,7 +90,10 @@ class UltronApp : Application() {
             deviceInfoProvider = deviceInfoProvider,
             confirmationManager = confirmationManager,
             preferences = preferences,
-            shizukuController = shizukuController
+            shizukuController = shizukuController,
+            appRegistry = appRegistry,
+            privilegeDetector = privilegeDetector,
+            autonomousLoop = autonomousLoop
         )
         voiceStateHolder = VoiceSessionStateHolder()
         keyValidator = CoreAccessKeyValidator()
