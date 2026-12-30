@@ -1,0 +1,252 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.StartDestination
+import com.example.ui.UltronViewModel
+import com.example.ui.components.MainTab
+import com.example.ui.screens.AccessKeyScreen
+import com.example.ui.screens.ActionConfirmScreen
+import com.example.ui.screens.FilesScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MemoryScreen
+import com.example.ui.screens.OperatorProfileScreen
+import com.example.ui.screens.PermissionsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SplashScreen
+import com.example.ui.theme.UltronTheme
+import kotlinx.coroutines.launch
+
+object UltronRoutes {
+    const val SPLASH = "splash"
+    const val ACCESS_KEY = "access_key"
+    const val PERMISSIONS = "permissions"
+    const val PERMISSIONS_REVIEW = "permissions_review"
+    const val OPERATOR_PROFILE = "operator_profile"
+    const val HOME = "home"
+    const val FILES = "files"
+    const val MEMORY = "memory"
+    const val SETTINGS = "settings"
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        setContent {
+            UltronTheme {
+                UltronRootApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun UltronRootApp(
+    viewModel: UltronViewModel = viewModel()
+) {
+    val navController = rememberNavController()
+    val scope = rememberCoroutineScope()
+
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val profile by viewModel.operatorProfile.collectAsStateWithLifecycle()
+    val memoryFacts by viewModel.memoryFacts.collectAsStateWithLifecycle()
+    val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
+    val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
+    val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
+    val filesState by viewModel.filesState.collectAsStateWithLifecycle()
+    val isValidatingKey by viewModel.isValidatingKey.collectAsStateWithLifecycle()
+    val keyError by viewModel.keyError.collectAsStateWithLifecycle()
+    val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshPermissions()
+    }
+
+    fun navigateTab(tab: MainTab) {
+        val route = when (tab) {
+            MainTab.HOME -> UltronRoutes.HOME
+            MainTab.FILES -> UltronRoutes.FILES
+            MainTab.MEMORY -> UltronRoutes.MEMORY
+            MainTab.SETTINGS -> UltronRoutes.SETTINGS
+        }
+        navController.navigate(route) {
+            popUpTo(UltronRoutes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = UltronRoutes.SPLASH
+        ) {
+            composable(UltronRoutes.SPLASH) {
+                SplashScreen(
+                    onSplashComplete = {
+                        scope.launch {
+                            val target = when (viewModel.resolveStartDestination()) {
+                                StartDestination.AccessKey -> UltronRoutes.ACCESS_KEY
+                                StartDestination.Permissions -> UltronRoutes.PERMISSIONS
+                                StartDestination.OperatorProfile -> UltronRoutes.OPERATOR_PROFILE
+                                StartDestination.Home,
+                                StartDestination.Loading -> UltronRoutes.HOME
+                            }
+                            navController.navigate(target) {
+                                popUpTo(UltronRoutes.SPLASH) { inclusive = true }
+                            }
+                        }
+                    }
+                )
+            }
+
+            composable(UltronRoutes.ACCESS_KEY) {
+                AccessKeyScreen(
+                    isValidating = isValidatingKey,
+                    errorMessage = keyError,
+                    onActivate = { rawKey ->
+                        viewModel.validateAndSaveAccessKey(rawKey) {
+                            navController.navigate(UltronRoutes.PERMISSIONS) {
+                                popUpTo(UltronRoutes.ACCESS_KEY) { inclusive = true }
+                            }
+                        }
+                    },
+                    onClearError = { viewModel.clearKeyError() }
+                )
+            }
+
+            composable(UltronRoutes.PERMISSIONS) {
+                PermissionsScreen(
+                    statuses = permissionStatuses,
+                    permissionManager = viewModel.permissionManager,
+                    onRefresh = { viewModel.refreshPermissions() },
+                    onContinue = {
+                        navController.navigate(UltronRoutes.OPERATOR_PROFILE) {
+                            popUpTo(UltronRoutes.PERMISSIONS) { inclusive = true }
+                        }
+                    }
+                )
+            }
+
+            composable(UltronRoutes.PERMISSIONS_REVIEW) {
+                PermissionsScreen(
+                    statuses = permissionStatuses,
+                    permissionManager = viewModel.permissionManager,
+                    onRefresh = { viewModel.refreshPermissions() },
+                    onContinue = { navController.popBackStack() },
+                    continueLabel = "Done"
+                )
+            }
+
+            composable(UltronRoutes.OPERATOR_PROFILE) {
+                OperatorProfileScreen(
+                    existingProfile = profile,
+                    onSaveProfile = { fullName, callName, languages, about ->
+                        viewModel.saveOperatorProfile(fullName, callName, languages, about) {
+                            navController.navigate(UltronRoutes.HOME) {
+                                popUpTo(UltronRoutes.OPERATOR_PROFILE) { inclusive = true }
+                            }
+                        }
+                    }
+                )
+            }
+
+            composable(UltronRoutes.HOME) {
+                HomeScreen(
+                    operatorProfile = profile,
+                    voiceState = voiceState,
+                    latestActivity = activityLogs.firstOrNull(),
+                    onStartService = { viewModel.startVoiceServiceIfReady() },
+                    onOrbClick = { viewModel.onOrbTapped() },
+                    onToggleListening = { viewModel.toggleListeningService() },
+                    onOpenActivityLog = { navigateTab(MainTab.SETTINGS) },
+                    onSelectTab = ::navigateTab
+                )
+            }
+
+            composable(UltronRoutes.FILES) {
+                FilesScreen(
+                    filesState = filesState,
+                    onRefresh = { viewModel.refreshFiles() },
+                    onSearchChange = { viewModel.setFileSearchQuery(it) },
+                    onOpenFolder = { viewModel.openFolder(it) },
+                    onNavigateUp = { viewModel.navigateUpFolder() },
+                    onReadFile = { viewModel.readFileText(it) },
+                    onGetDetails = { viewModel.getFileDetails(it) },
+                    onCreate = { name, content, isFolder ->
+                        viewModel.createFileOrFolder(name, content, isFolder)
+                    },
+                    onSaveText = { path, text -> viewModel.saveFileText(path, text) },
+                    onRename = { path, newName -> viewModel.renameFile(path, newName) },
+                    onMove = { path, dest -> viewModel.moveFile(path, dest) },
+                    onDelete = { path -> viewModel.deleteFile(path) },
+                    onSelectTab = ::navigateTab
+                )
+            }
+
+            composable(UltronRoutes.MEMORY) {
+                MemoryScreen(
+                    facts = memoryFacts,
+                    onAddFact = { cat, fact -> viewModel.addMemoryFact(cat, fact) },
+                    onUpdateFact = { id, cat, fact -> viewModel.updateMemoryFact(id, cat, fact) },
+                    onDeleteFact = { id -> viewModel.deleteMemoryFact(id) },
+                    onEraseAll = { viewModel.eraseAllMemory() },
+                    onSelectTab = ::navigateTab
+                )
+            }
+
+            composable(UltronRoutes.SETTINGS) {
+                SettingsScreen(
+                    settings = settings,
+                    shizukuState = shizukuState,
+                    activityLogs = activityLogs,
+                    isValidatingKey = isValidatingKey,
+                    keyError = keyError,
+                    onSaveNewKey = { raw, done ->
+                        viewModel.validateAndSaveAccessKey(raw, done)
+                    },
+                    onClearKeyError = { viewModel.clearKeyError() },
+                    onReviewPermissions = {
+                        navController.navigate(UltronRoutes.PERMISSIONS_REVIEW)
+                    },
+                    onShizukuAction = { viewModel.requestShizukuConnection() },
+                    onToggleWakeWord = { viewModel.toggleWakeWord() },
+                    onToggleWebAccess = { viewModel.toggleWebAccess() },
+                    onToggleAskBeforeRisky = { viewModel.toggleAskBeforeRisky() },
+                    onCycleVoice = { viewModel.cycleVoice() },
+                    onClearLogs = { viewModel.clearActivityLogs() },
+                    onSelectTab = ::navigateTab
+                )
+            }
+        }
+
+        pendingConfirmation?.let { req ->
+            ActionConfirmScreen(
+                request = req,
+                onConfirm = { viewModel.resolveConfirmation(true) },
+                onCancel = { viewModel.resolveConfirmation(false) }
+            )
+        }
+    }
+}

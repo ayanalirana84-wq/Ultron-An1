@@ -1,0 +1,6 @@
+{
+  "name": "Ultron",
+  "description": "Voice AI personal Android assistant by RonzLabs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

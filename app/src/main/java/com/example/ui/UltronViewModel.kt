@@ -1,0 +1,386 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.UltronApp
+import com.example.core.UltronCoreConfig
+import com.example.data.db.ActivityLogEntry
+import com.example.data.db.MemoryFact
+import com.example.data.db.OperatorProfile
+import com.example.data.files.FileDetails
+import com.example.data.files.FileEntry
+import com.example.data.prefs.UltronSettingsState
+import com.example.permissions.PermissionStatusItem
+import com.example.services.ShizukuConnectionState
+import com.example.services.UltronVoiceService
+import com.example.tools.ConfirmationRequest
+import com.example.voice.KeyValidationResult
+import com.example.voice.UltronFaceMode
+import com.example.voice.VoiceUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+sealed class StartDestination {
+    data object Loading : StartDestination()
+    data object AccessKey : StartDestination()
+    data object Permissions : StartDestination()
+    data object OperatorProfile : StartDestination()
+    data object Home : StartDestination()
+}
+
+data class FilesUiState(
+    val currentPath: String = "",
+    val canNavigateUp: Boolean = false,
+    val searchQuery: String = "",
+    val entries: List<FileEntry> = emptyList(),
+    val statusMessage: String? = null
+)
+
+class UltronViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as UltronApp
+    val permissionManager = app.permissionManager
+
+    val settings: StateFlow<UltronSettingsState> = app.preferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UltronSettingsState())
+
+    val operatorProfile: StateFlow<OperatorProfile?> = app.memoryRepository.operatorProfile
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val memoryFacts: StateFlow<List<MemoryFact>> = app.memoryRepository.memoryFacts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activityLogs: StateFlow<List<ActivityLogEntry>> = app.memoryRepository.activityLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val voiceState: StateFlow<VoiceUiState> = app.voiceStateHolder.state
+
+    val pendingConfirmation: StateFlow<ConfirmationRequest?> = app.confirmationManager.pendingRequest
+
+    val shizukuState: StateFlow<ShizukuConnectionState> = app.shizukuController.state
+
+    private val _permissionStatuses = MutableStateFlow(permissionManager.getAllStatuses())
+    val permissionStatuses: StateFlow<List<PermissionStatusItem>> = _permissionStatuses.asStateFlow()
+
+    private val _filesState = MutableStateFlow(FilesUiState())
+    val filesState: StateFlow<FilesUiState> = _filesState.asStateFlow()
+
+    private val _isValidatingKey = MutableStateFlow(false)
+    val isValidatingKey: StateFlow<Boolean> = _isValidatingKey.asStateFlow()
+
+    private val _keyError = MutableStateFlow<String?>(null)
+    val keyError: StateFlow<String?> = _keyError.asStateFlow()
+
+    private var currentDir: File = app.filesRepository.getRootDirectory()
+
+    init {
+        refreshFiles()
+    }
+
+    suspend fun resolveStartDestination(): StartDestination {
+        val hasKey = app.keystoreVault.hasCoreAccessKey()
+        val prefs = app.preferences.currentSettings()
+        val profile = app.memoryRepository.getOperatorProfileOnce()
+        return when {
+            !hasKey -> StartDestination.AccessKey
+            !prefs.onboardingComplete && profile == null -> StartDestination.Permissions
+            !prefs.onboardingComplete -> StartDestination.OperatorProfile
+            else -> StartDestination.Home
+        }
+    }
+
+    fun clearKeyError() {
+        _keyError.value = null
+    }
+
+    fun validateAndSaveAccessKey(rawKey: String, onSuccess: () -> Unit) {
+        if (_isValidatingKey.value) return
+        viewModelScope.launch {
+            _isValidatingKey.value = true
+            _keyError.value = null
+            when (val result = app.keyValidator.validate(rawKey)) {
+                is KeyValidationResult.Valid -> {
+                    app.keystoreVault.saveCoreAccessKey(rawKey.trim())
+                    app.memoryRepository.logActivity("Core access key verified")
+                    _isValidatingKey.value = false
+                    onSuccess()
+                }
+                is KeyValidationResult.Invalid -> {
+                    _keyError.value = result.message
+                    _isValidatingKey.value = false
+                }
+                is KeyValidationResult.Offline -> {
+                    _keyError.value = result.message
+                    _isValidatingKey.value = false
+                }
+            }
+        }
+    }
+
+    fun refreshPermissions() {
+        app.shizukuController.refreshState()
+        app.shizukuController.bindIfReady()
+        _permissionStatuses.value = permissionManager.getAllStatuses()
+    }
+
+    fun requestShizukuConnection() {
+        app.shizukuController.requestOrOpenShizuku()
+        refreshPermissions()
+    }
+
+    fun saveOperatorProfile(
+        fullName: String,
+        callName: String,
+        languages: String,
+        about: String,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            app.memoryRepository.saveOperatorProfile(
+                OperatorProfile(
+                    fullName = fullName.ifBlank { "Operator" },
+                    callName = callName.ifBlank { fullName.ifBlank { "Operator" } },
+                    languages = languages.ifBlank { "Urdu, Roman Urdu, English" },
+                    about = about
+                )
+            )
+            app.preferences.setOnboardingComplete(true)
+            app.memoryRepository.logActivity("Operator profile saved")
+            onDone()
+        }
+    }
+
+    fun startVoiceServiceIfReady() {
+        if (!app.keystoreVault.hasCoreAccessKey()) return
+        UltronVoiceService.startStandby(app)
+    }
+
+    fun onOrbTapped() {
+        val current = voiceState.value
+        if (current.faceMode == UltronFaceMode.IDLE) {
+            UltronVoiceService.wakeNow(app)
+        } else {
+            UltronVoiceService.stopLiveSession(app)
+        }
+    }
+
+    fun toggleListeningService() {
+        val current = voiceState.value
+        if (current.isServiceActive) {
+            UltronVoiceService.shutdown(app)
+        } else {
+            UltronVoiceService.wakeNow(app)
+        }
+    }
+
+    fun resolveConfirmation(approved: Boolean) {
+        app.confirmationManager.resolve(approved)
+    }
+
+    // Settings toggles
+    fun toggleWakeWord() {
+        viewModelScope.launch {
+            val next = !settings.value.wakeWordEnabled
+            app.preferences.setWakeWordEnabled(next)
+            if (next) {
+                UltronVoiceService.startStandby(app)
+            }
+        }
+    }
+
+    fun toggleWebAccess() {
+        viewModelScope.launch {
+            app.preferences.setWebAccessEnabled(!settings.value.webAccessEnabled)
+        }
+    }
+
+    fun toggleAskBeforeRisky() {
+        viewModelScope.launch {
+            app.preferences.setAskBeforeRiskyActions(!settings.value.askBeforeRiskyActions)
+        }
+    }
+
+    fun cycleVoice() {
+        viewModelScope.launch {
+            val voices = UltronCoreConfig.availableVoices
+            val idx = voices.indexOf(settings.value.selectedVoice)
+            val next = voices[(idx + 1) % voices.size]
+            app.preferences.setSelectedVoice(next)
+        }
+    }
+
+    // Memory CRUD
+    fun addMemoryFact(category: String, fact: String) {
+        if (fact.isBlank()) return
+        viewModelScope.launch {
+            app.memoryRepository.addMemoryFact(category, fact)
+        }
+    }
+
+    fun updateMemoryFact(id: Long, category: String, fact: String) {
+        if (fact.isBlank()) return
+        viewModelScope.launch {
+            app.memoryRepository.updateMemoryFact(id, category, fact)
+        }
+    }
+
+    fun deleteMemoryFact(id: Long) {
+        viewModelScope.launch {
+            app.memoryRepository.deleteMemoryFact(id)
+        }
+    }
+
+    fun eraseAllMemory() {
+        viewModelScope.launch {
+            app.memoryRepository.eraseAllMemory()
+            app.memoryRepository.logActivity("Erased all memory")
+        }
+    }
+
+    fun clearActivityLogs() {
+        viewModelScope.launch {
+            app.memoryRepository.clearActivityLogs()
+        }
+    }
+
+    // Files management
+    fun refreshFiles() {
+        viewModelScope.launch {
+            val root = app.filesRepository.getRootDirectory()
+            if (!currentDir.exists() || !currentDir.isDirectory) {
+                currentDir = root
+            }
+            val query = _filesState.value.searchQuery
+            val list = withContext(Dispatchers.IO) {
+                if (query.isBlank()) {
+                    app.filesRepository.listDirectory(currentDir)
+                } else {
+                    app.filesRepository.searchFiles(query, currentDir)
+                }
+            }
+            _filesState.value = _filesState.value.copy(
+                currentPath = currentDir.absolutePath,
+                canNavigateUp = currentDir.absolutePath != root.absolutePath && currentDir.parentFile != null,
+                entries = list
+            )
+        }
+    }
+
+    fun setFileSearchQuery(query: String) {
+        _filesState.value = _filesState.value.copy(searchQuery = query)
+        refreshFiles()
+    }
+
+    fun openFolder(path: String) {
+        val target = File(path)
+        if (target.exists() && target.isDirectory) {
+            currentDir = target
+            _filesState.value = _filesState.value.copy(searchQuery = "")
+            refreshFiles()
+        }
+    }
+
+    fun navigateUpFolder() {
+        val root = app.filesRepository.getRootDirectory()
+        val parent = currentDir.parentFile
+        if (parent != null && currentDir.absolutePath != root.absolutePath) {
+            currentDir = parent
+            refreshFiles()
+        }
+    }
+
+    suspend fun readFileText(path: String): Result<String> = withContext(Dispatchers.IO) {
+        app.filesRepository.readTextFile(path)
+    }
+
+    suspend fun getFileDetails(path: String): Result<FileDetails> = withContext(Dispatchers.IO) {
+        app.filesRepository.getFileDetails(path)
+    }
+
+    fun createFileOrFolder(name: String, content: String, isFolder: Boolean) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.filesRepository.createFile(currentDir, name, content, isFolder)
+            }
+            res.onSuccess {
+                app.memoryRepository.logActivity("Created ${it.name}")
+                _filesState.value = _filesState.value.copy(statusMessage = "Created ${it.name}")
+                refreshFiles()
+            }.onFailure {
+                _filesState.value = _filesState.value.copy(statusMessage = it.message)
+            }
+        }
+    }
+
+    fun saveFileText(path: String, newContent: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.filesRepository.editTextFile(path, newContent)
+            }
+            res.onSuccess {
+                app.memoryRepository.logActivity("Edited ${it.name}")
+                _filesState.value = _filesState.value.copy(statusMessage = "Saved ${it.name}")
+                refreshFiles()
+            }.onFailure {
+                _filesState.value = _filesState.value.copy(statusMessage = it.message)
+            }
+        }
+    }
+
+    fun renameFile(path: String, newName: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.filesRepository.renameFile(path, newName)
+            }
+            res.onSuccess {
+                app.memoryRepository.logActivity("Renamed to ${it.name}")
+                _filesState.value = _filesState.value.copy(statusMessage = "Renamed to ${it.name}")
+                refreshFiles()
+            }.onFailure {
+                _filesState.value = _filesState.value.copy(statusMessage = it.message)
+            }
+        }
+    }
+
+    fun moveFile(path: String, destFolderPath: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.filesRepository.moveFile(path, destFolderPath)
+            }
+            res.onSuccess {
+                app.memoryRepository.logActivity("Moved ${it.name}")
+                _filesState.value = _filesState.value.copy(statusMessage = "Moved ${it.name}")
+                refreshFiles()
+            }.onFailure {
+                _filesState.value = _filesState.value.copy(statusMessage = it.message)
+            }
+        }
+    }
+
+    fun deleteFile(path: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                app.filesRepository.deleteFile(path)
+            }
+            res.onSuccess {
+                app.memoryRepository.logActivity("Deleted item")
+                _filesState.value = _filesState.value.copy(statusMessage = "Deleted")
+                refreshFiles()
+            }.onFailure {
+                _filesState.value = _filesState.value.copy(statusMessage = it.message)
+            }
+        }
+    }
+
+    fun clearFilesStatus() {
+        _filesState.value = _filesState.value.copy(statusMessage = null)
+    }
+}

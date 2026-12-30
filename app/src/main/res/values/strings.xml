@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Ultron</string>
+    <string name="accessibility_service_label">Ultron Screen Control</string>
+    <string name="accessibility_service_description">Allows Ultron to read screen content and perform taps, typing, scrolling, and navigation when requested by the operator.</string>
+    <string name="notification_listener_label">Ultron Notification Reader</string>
+    <string name="voice_channel_name">Ultron Voice Service</string>
+    <string name="voice_channel_description">Keeps Ultron ready for voice wake word and active voice sessions.</string>
+</resources>
