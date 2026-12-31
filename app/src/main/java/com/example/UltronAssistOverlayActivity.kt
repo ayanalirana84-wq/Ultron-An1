@@ -11,16 +11,23 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,28 +42,24 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,26 +71,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.agent.ExecutionMode
 import com.example.services.UltronVoiceService
 import com.example.ui.components.UltronFaceOrb
 import com.example.ui.theme.UltronCardBg
-import com.example.ui.theme.UltronCardBorder
 import com.example.ui.theme.UltronCrimson
 import com.example.ui.theme.UltronCrimsonBright
-import com.example.ui.theme.UltronPillBg
-import com.example.ui.theme.UltronPillText
 import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
 import com.example.ui.theme.UltronTheme
@@ -96,11 +101,14 @@ import com.example.voice.ChatRole
 import com.example.voice.UltronFaceMode
 import com.example.voice.UltronTextToSpeech
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 /**
- * Compact floating bottom-sheet overlay shown when Ultron is invoked via
- * the device side/power assist button, corner swipe, or lockscreen assist trigger.
- * Keeps the user's current app or lockscreen visible underneath.
+ * Compact floating popup card shown when Ultron is invoked via the device power/side
+ * assistant button, corner swipe, or lockscreen wake.
+ * Keeps the active app or lockscreen wallpaper visible underneath.
  */
 class UltronAssistOverlayActivity : ComponentActivity() {
 
@@ -116,6 +124,7 @@ class UltronAssistOverlayActivity : ComponentActivity() {
         setContent {
             UltronTheme {
                 UltronAssistOverlaySheet(
+                    isPreviewOnly = intent?.getBooleanExtra(EXTRA_PREVIEW_ONLY, false) == true,
                     onDismiss = {
                         UltronVoiceService.stopLiveSession(this)
                         finish()
@@ -173,6 +182,7 @@ class UltronAssistOverlayActivity : ComponentActivity() {
 
 @Composable
 private fun UltronAssistOverlaySheet(
+    isPreviewOnly: Boolean,
     onDismiss: () -> Unit,
     onOpenFullApp: () -> Unit
 ) {
@@ -189,6 +199,7 @@ private fun UltronAssistOverlaySheet(
     var visible by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var hasSubmittedPromptHere by remember { mutableStateOf(false) }
 
     val tts = remember { UltronTextToSpeech(app, scope, app.voiceStateHolder) }
     DisposableEffect(Unit) {
@@ -203,6 +214,7 @@ private fun UltronAssistOverlaySheet(
         val clean = promptText.trim()
         if (clean.isEmpty() || isThinking) return
         inputText = ""
+        hasSubmittedPromptHere = true
         val prior = app.voiceStateHolder.chatMessages.value
         app.voiceStateHolder.addMessage(
             ChatMessage(role = ChatRole.USER, text = clean, isVoice = false)
@@ -220,7 +232,7 @@ private fun UltronAssistOverlaySheet(
                 app.voiceStateHolder.update {
                     it.copy(
                         faceMode = UltronFaceMode.THINKING,
-                        statusHeadline = "Thinking",
+                        statusHeadline = "Thinking...",
                         transcriptLine = clean
                     )
                 }
@@ -237,7 +249,7 @@ private fun UltronAssistOverlaySheet(
                 app.voiceStateHolder.update {
                     it.copy(
                         faceMode = UltronFaceMode.IDLE,
-                        statusHeadline = "Standby",
+                        statusHeadline = "Ready",
                         transcriptLine = result.replyText,
                         noticeMessage = result.errorMessage
                     )
@@ -251,13 +263,29 @@ private fun UltronAssistOverlaySheet(
         }
     }
 
-    val latestMessage = chatMessages.lastOrNull()
-    val displayFaceMode = if (isThinking) UltronFaceMode.THINKING else voiceState.faceMode
-    val displayStatus = if (isThinking) "Thinking" else voiceState.statusHeadline
-    val displayBody = when {
-        isThinking -> "Working on it..."
+    val displayFaceMode = when {
+        isThinking -> UltronFaceMode.THINKING
+        isPreviewOnly && voiceState.faceMode == UltronFaceMode.IDLE -> UltronFaceMode.LISTENING
+        else -> voiceState.faceMode
+    }
+
+    val displayHeadline = when {
+        isThinking -> "Thinking..."
+        displayFaceMode == UltronFaceMode.LISTENING -> "Listening..."
+        displayFaceMode == UltronFaceMode.SPEAKING -> "Speaking..."
+        displayFaceMode == UltronFaceMode.THINKING -> "Thinking..."
+        hasSubmittedPromptHere && chatMessages.lastOrNull()?.role == ChatRole.ULTRON -> "Ultron"
+        else -> "Listening..."
+    }
+
+    val latestMessage = if (hasSubmittedPromptHere) chatMessages.lastOrNull() else null
+    val activeTranscript = when {
         latestMessage != null -> latestMessage.text
-        else -> voiceState.transcriptLine
+        voiceState.faceMode != UltronFaceMode.IDLE &&
+            voiceState.transcriptLine.isNotBlank() &&
+            !voiceState.transcriptLine.startsWith("Say \"Ultron\"") &&
+            !voiceState.transcriptLine.startsWith("Tap ") -> voiceState.transcriptLine
+        else -> null
     }
 
     Box(
@@ -275,7 +303,7 @@ private fun UltronAssistOverlaySheet(
             visible = visible,
             enter = slideInVertically(
                 animationSpec = spring(
-                    dampingRatio = 0.84f,
+                    dampingRatio = 0.86f,
                     stiffness = Spring.StiffnessMediumLow
                 )
             ) { it } + fadeIn(),
@@ -284,250 +312,269 @@ private fun UltronAssistOverlaySheet(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 520.dp)
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {}
                     )
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .border(
-                        width = 1.2.dp,
+                        width = 1.5.dp,
                         brush = Brush.verticalGradient(
-                            listOf(UltronCrimsonBright.copy(alpha = 0.85f), UltronCardBorder)
+                            listOf(
+                                UltronCrimsonBright.copy(alpha = 0.90f),
+                                UltronCrimson.copy(alpha = 0.55f)
+                            )
                         ),
                         shape = RoundedCornerShape(28.dp)
                     )
                     .testTag("assist_overlay_sheet"),
                 shape = RoundedCornerShape(28.dp),
-                color = UltronCardBg.copy(alpha = 0.96f),
-                tonalElevation = 10.dp,
-                shadowElevation = 18.dp
+                color = Color(0xF5110407),
+                tonalElevation = 8.dp,
+                shadowElevation = 20.dp
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Drag pill
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // Subtle expand-to-full-app button in top-right corner
+                    IconButton(
+                        onClick = onOpenFullApp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 6.dp)
+                            .testTag("assist_overlay_expand")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(38.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.25f))
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInFull,
+                            contentDescription = "Open full Ultron app",
+                            tint = Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    // Top bar: mini face orb + status + Full App + Close
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        // Centered animated Ultron face orb
+                        Box(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Toggle voice listening"
+                                ) {
+                                    if (voiceState.faceMode == UltronFaceMode.IDLE) {
+                                        UltronVoiceService.wakeNow(context)
+                                    } else {
+                                        UltronVoiceService.stopLiveSession(context)
+                                    }
+                                }
+                                .testTag("assist_overlay_orb"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UltronFaceOrb(
+                                mode = displayFaceMode,
+                                audioLevel = voiceState.audioLevel,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Bold centered status headline
+                        Text(
+                            text = displayHeadline,
+                            color = UltronTextPrimary,
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Animated crimson vertical-bar waveform
+                        UltronCrimsonWaveform(
+                            mode = displayFaceMode,
+                            audioLevel = if (isPreviewOnly && voiceState.audioLevel < 0.1f) 0.45f else voiceState.audioLevel,
+                            modifier = Modifier
+                                .fillMaxWidth(0.78f)
+                                .height(34.dp)
+                        )
+
+                        if (!activeTranscript.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 104.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = activeTranscript,
+                                    color = UltronTextPrimary.copy(alpha = 0.92f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Pill input bar with inline crimson mic / send control
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(Color(0xFF19070B))
+                                .border(
+                                    width = 1.dp,
+                                    color = UltronCrimsonBright.copy(alpha = 0.38f),
+                                    shape = RoundedCornerShape(26.dp)
+                                )
+                                .padding(start = 18.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = "Toggle voice listening"
-                                    ) {
+                                    .weight(1f)
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (inputText.isEmpty()) {
+                                    Text(
+                                        text = "Talk or type to Ultron...",
+                                        color = UltronTextMuted.copy(alpha = 0.72f),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                BasicTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = UltronTextPrimary
+                                    ),
+                                    cursorBrush = SolidColor(UltronCrimsonBright),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = { submitQuickPrompt(inputText) }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("assist_overlay_input")
+                                )
+                            }
+
+                            if (inputText.isNotBlank()) {
+                                IconButton(
+                                    onClick = { submitQuickPrompt(inputText) },
+                                    modifier = Modifier.testTag("assist_overlay_send")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send command",
+                                        tint = UltronCrimsonBright,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
                                         if (voiceState.faceMode == UltronFaceMode.IDLE) {
                                             UltronVoiceService.wakeNow(context)
                                         } else {
                                             UltronVoiceService.stopLiveSession(context)
                                         }
-                                    }
-                                    .testTag("assist_overlay_orb"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                UltronFaceOrb(
-                                    mode = displayFaceMode,
-                                    audioLevel = voiceState.audioLevel,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Ultron",
-                                    color = UltronTextPrimary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = displayStatus,
-                                    color = UltronCrimsonBright,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onOpenFullApp,
-                                modifier = Modifier.testTag("assist_overlay_expand")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.OpenInFull,
-                                    contentDescription = "Open full Ultron app",
-                                    tint = UltronTextPrimary
-                                )
-                            }
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.testTag("assist_overlay_close")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Close assistant",
-                                    tint = UltronTextMuted
-                                )
-                            }
-                        }
-                    }
-
-                    // Live transcript / answer card
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp, max = 140.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            text = displayBody,
-                            color = UltronTextPrimary,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-
-                    // Quick suggestion chips
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            "Screen samjhao" to "What is on my screen right now?",
-                            "Torch" to "Flashlight on",
-                            "Notifications" to "Read my notifications",
-                            "Battery" to "Get device battery and storage status",
-                            "Files" to "Open Files home"
-                        ).forEach { (label, query) ->
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(UltronPillBg)
-                                    .border(1.dp, UltronCardBorder, RoundedCornerShape(18.dp))
-                                    .clickable(role = Role.Button) {
-                                        submitQuickPrompt(query)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = UltronPillText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    // Quick text / mic bar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("assist_overlay_input"),
-                            placeholder = {
-                                Text("Ask or type command...", color = UltronTextMuted)
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(22.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UltronCrimsonBright,
-                                unfocusedBorderColor = UltronCardBorder,
-                                focusedTextColor = UltronTextPrimary,
-                                unfocusedTextColor = UltronTextPrimary,
-                                cursorColor = UltronCrimsonBright,
-                                focusedContainerColor = Color.White.copy(alpha = 0.04f),
-                                unfocusedContainerColor = Color.White.copy(alpha = 0.04f)
-                            ),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { submitQuickPrompt(inputText) })
-                        )
-
-                        IconButton(
-                            onClick = {
-                                if (voiceState.faceMode == UltronFaceMode.IDLE) {
-                                    UltronVoiceService.wakeNow(context)
-                                } else {
-                                    UltronVoiceService.stopLiveSession(context)
+                                    },
+                                    modifier = Modifier.testTag("assist_overlay_mic")
+                                ) {
+                                    Icon(
+                                        imageVector = if (voiceState.faceMode == UltronFaceMode.LISTENING) {
+                                            Icons.Outlined.Mic
+                                        } else if (voiceState.faceMode != UltronFaceMode.IDLE) {
+                                            Icons.Outlined.Stop
+                                        } else {
+                                            Icons.Outlined.Mic
+                                        },
+                                        contentDescription = "Toggle voice listening",
+                                        tint = UltronCrimsonBright,
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
-                            },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (voiceState.faceMode == UltronFaceMode.LISTENING) UltronCrimson
-                                    else Color.White.copy(alpha = 0.08f)
-                                )
-                                .testTag("assist_overlay_mic")
-                        ) {
-                            Icon(
-                                imageVector = if (voiceState.faceMode == UltronFaceMode.LISTENING) {
-                                    Icons.Outlined.Stop
-                                } else {
-                                    Icons.Outlined.Mic
-                                },
-                                contentDescription = "Toggle voice listening",
-                                tint = UltronTextPrimary
-                            )
-                        }
-
-                        if (inputText.isNotBlank()) {
-                            IconButton(
-                                onClick = { submitQuickPrompt(inputText) },
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(UltronCrimson)
-                                    .testTag("assist_overlay_send")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send command",
-                                    tint = Color.White
-                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UltronCrimsonWaveform(
+    mode: UltronFaceMode,
+    audioLevel: Float,
+    modifier: Modifier = Modifier
+) {
+    val infinite = rememberInfiniteTransition(label = "ultron_waveform")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (mode == UltronFaceMode.THINKING) 800 else 1150,
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase"
+    )
+    val pulse by infinite.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "wave_pulse"
+    )
+
+    val activeAmp = when (mode) {
+        UltronFaceMode.SPEAKING -> (0.55f + audioLevel.coerceIn(0f, 1f) * 0.45f) * pulse
+        UltronFaceMode.LISTENING -> (0.42f + audioLevel.coerceIn(0f, 1f) * 0.58f) * pulse
+        UltronFaceMode.THINKING -> 0.52f
+        UltronFaceMode.IDLE -> 0.24f
+    }.coerceIn(0.18f, 1.0f)
+
+    Canvas(modifier = modifier) {
+        val barCount = 27
+        val slotW = size.width / barCount
+        val barW = (slotW * 0.46f).coerceIn(3.dp.toPx(), 6.dp.toPx())
+        val midY = size.height / 2f
+        val maxH = size.height * 0.92f
+        val minDotH = barW
+
+        for (i in 0 until barCount) {
+            val normCenter = 1f - abs((i - (barCount - 1) / 2f) / ((barCount - 1) / 2f))
+            val envelope = 0.25f + 0.75f * (normCenter * normCenter * 0.6f + normCenter * 0.4f)
+            val ripple = abs(sin(phase + i * 0.65f))
+            val h = (minDotH + (maxH - minDotH) * envelope * (0.28f + 0.72f * ripple) * activeAmp)
+                .coerceIn(minDotH, maxH)
+            val x = i * slotW + (slotW - barW) / 2f
+            val y = midY - h / 2f
+            drawRoundRect(
+                color = UltronCrimsonBright.copy(alpha = 0.75f + 0.25f * normCenter),
+                topLeft = Offset(x, y),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
         }
     }
 }

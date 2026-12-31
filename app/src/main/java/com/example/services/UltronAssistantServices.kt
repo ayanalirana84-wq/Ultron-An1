@@ -7,20 +7,26 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Bundle
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,6 +47,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 /**
  * Registers Ultron as an Android Digital Assistant (VoiceInteractionService).
@@ -82,9 +91,8 @@ class UltronVoiceInteractionSessionService : VoiceInteractionSessionService() {
 }
 
 /**
- * Renders Ultron's compact bottom-sheet assistant UI directly over the active app or lockscreen
- * when triggered by the side button, power hold, or corner swipe — keeping full-screen MainActivity
- * untouched unless the operator taps "Full App".
+ * Renders Ultron's sleek floating bottom popup directly over the active app or lockscreen
+ * when triggered by the side/power button or assist gesture.
  */
 class UltronVoiceInteractionSession(
     private val hostContext: Context
@@ -95,10 +103,13 @@ class UltronVoiceInteractionSession(
     private var orbAnimator: ObjectAnimator? = null
 
     private var statusTextView: TextView? = null
+    private var bodyScrollView: ScrollView? = null
     private var bodyTextView: TextView? = null
     private var orbRingView: View? = null
-    private var micButtonView: TextView? = null
+    private var waveformView: UltronWaveformView? = null
+    private var actionIconBtn: ImageButton? = null
     private var inputField: EditText? = null
+    private var hasPromptedInSession = false
 
     override fun onCreateContentView(): View {
         val root = FrameLayout(hostContext).apply {
@@ -106,14 +117,12 @@ class UltronVoiceInteractionSession(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setBackgroundColor(Color.parseColor("#66000000"))
+            setBackgroundColor(Color.parseColor("#22000000"))
             setOnClickListener { dismissSession() }
         }
 
-        val sheet = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.VERTICAL
+        val cardWrapper = FrameLayout(hostContext).apply {
             setBackgroundResource(R.drawable.bg_assist_sheet)
-            setPadding(dp(18), dp(12), dp(18), dp(18))
             isClickable = true
             isFocusable = true
             layoutParams = FrameLayout.LayoutParams(
@@ -121,87 +130,87 @@ class UltronVoiceInteractionSession(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             ).apply {
-                leftMargin = dp(8)
-                rightMargin = dp(8)
+                leftMargin = dp(12)
+                rightMargin = dp(12)
+                bottomMargin = dp(14)
             }
         }
 
-        // Handle bar
-        val handle = View(hostContext).apply {
-            setBackgroundColor(Color.parseColor("#44FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(10)
+        // Subtle expand button in top-right corner
+        val expandBtn = ImageButton(hostContext).apply {
+            setImageResource(R.drawable.ic_assist_expand)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Open full Ultron app"
+            layoutParams = FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(6)
+                marginEnd = dp(6)
             }
+            setOnClickListener { openFullAppAndHide() }
         }
-        sheet.addView(handle)
+        cardWrapper.addView(expandBtn)
 
-        // Top header row: Mini Orb + Ultron status + Full App + Close
-        val headerRow = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
+        val column = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
 
+        // Centered Ultron face orb
         val orbContainer = FrameLayout(hostContext).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84))
             contentDescription = "Tap to toggle Ultron voice"
             setOnClickListener { toggleVoice() }
         }
         val ring = View(hostContext).apply {
             setBackgroundResource(R.drawable.bg_assist_orb_ring)
-            layoutParams = FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(84), dp(84), Gravity.CENTER)
         }
         orbRingView = ring
         val face = ImageView(hostContext).apply {
             setImageResource(R.drawable.ultron_face)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(54), dp(54), Gravity.CENTER)
         }
         orbContainer.addView(ring)
         orbContainer.addView(face)
-        headerRow.addView(orbContainer)
+        column.addView(orbContainer)
 
-        val titleCol = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(12)
-            }
-        }
-        val titleTv = TextView(hostContext).apply {
-            text = "Ultron"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            paint.isFakeBoldText = true
-        }
+        // Bold centered status headline ("Listening...")
         val statusTv = TextView(hostContext).apply {
             text = "Listening..."
-            setTextColor(Color.parseColor("#FF4A5A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
         }
         statusTextView = statusTv
-        titleCol.addView(titleTv)
-        titleCol.addView(statusTv)
-        headerRow.addView(titleCol)
+        column.addView(statusTv)
 
-        val expandBtn = makeActionPill("Full App") {
-            openFullAppAndHide()
+        // Animated crimson audio waveform bars
+        val wave = UltronWaveformView(hostContext).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                dp(250),
+                dp(34)
+            ).apply {
+                topMargin = dp(12)
+            }
         }
-        headerRow.addView(expandBtn)
+        waveformView = wave
+        column.addView(wave)
 
-        val closeBtn = makeActionPill("Close") {
-            dismissSession()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
-        }
-        headerRow.addView(closeBtn)
-        sheet.addView(headerRow)
-
-        // Transcript / Answer scroll box
+        // Compact transcript / reply view (hidden until speech/answer arrives)
         val bodyScroll = ScrollView(hostContext).apply {
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -210,69 +219,40 @@ class UltronVoiceInteractionSession(
             }
         }
         val bodyTv = TextView(hostContext).apply {
-            text = "Say a command or ask anything..."
-            setTextColor(Color.parseColor("#F5EAEB"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(Color.parseColor("#18FFFFFF"))
-            maxLines = 5
+            text = ""
+            setTextColor(Color.parseColor("#EFE4E6"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            gravity = Gravity.CENTER
+            maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         bodyTextView = bodyTv
+        bodyScrollView = bodyScroll
         bodyScroll.addView(bodyTv)
-        sheet.addView(bodyScroll)
+        column.addView(bodyScroll)
 
-        // Quick action chips row
-        val chipScroll = HorizontalScrollView(hostContext).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-        }
-        val chipRow = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val quickActions = listOf(
-            "Screen?" to "What is on my screen right now?",
-            "Torch" to "Flashlight on",
-            "Alerts" to "Read my notifications",
-            "Battery" to "Get device battery and storage status",
-            "Files" to "Open Files home"
-        )
-        quickActions.forEachIndexed { idx, (label, prompt) ->
-            val chip = makeActionPill(label) {
-                sendQuickText(prompt)
-            }
-            if (idx > 0) {
-                (chip.layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
-            }
-            chipRow.addView(chip)
-        }
-        chipScroll.addView(chipRow)
-        sheet.addView(chipScroll)
-
-        // Bottom input row: EditText + Mic + Send
-        val inputRow = LinearLayout(hostContext).apply {
+        // Pill-shaped bottom input bar with integrated crimson mic / send icon
+        val inputPill = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_assist_input)
+            setPadding(dp(16), dp(2), dp(4), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(10)
+                topMargin = dp(16)
             }
         }
 
         val edit = EditText(hostContext).apply {
-            hint = "Type command..."
-            setHintTextColor(Color.parseColor("#99FFFFFF"))
+            hint = "Talk or type to Ultron..."
+            setHintTextColor(Color.parseColor("#88EFE4E6"))
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setBackgroundResource(R.drawable.bg_assist_input)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            background = null
+            setPadding(0, dp(10), dp(8), dp(10))
             minHeight = dp(48)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEND
@@ -286,38 +266,46 @@ class UltronVoiceInteractionSession(
                     true
                 } else false
             }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    updateInputActionIcon()
+                }
+            })
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         inputField = edit
-        inputRow.addView(edit)
+        inputPill.addView(edit)
 
-        val micBtn = makeActionPill("Mic") {
-            toggleVoice()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
-        }
-        micButtonView = micBtn
-        inputRow.addView(micBtn)
-
-        val sendBtn = makeActionPill("Send") {
-            val txt = inputField?.text?.toString().orEmpty()
-            if (txt.isNotBlank()) {
-                inputField?.setText("")
-                sendQuickText(txt)
+        val actionBtn = ImageButton(hostContext).apply {
+            setImageResource(R.drawable.ic_assist_mic)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Voice or send"
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnClickListener {
+                val txt = inputField?.text?.toString().orEmpty()
+                if (txt.isNotBlank()) {
+                    inputField?.setText("")
+                    sendQuickText(txt)
+                } else {
+                    toggleVoice()
+                }
             }
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
         }
-        inputRow.addView(sendBtn)
+        actionIconBtn = actionBtn
+        inputPill.addView(actionBtn)
 
-        sheet.addView(inputRow)
-        root.addView(sheet)
+        column.addView(inputPill)
+        cardWrapper.addView(column)
+        root.addView(cardWrapper)
         return root
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        UltronLog.d("Digital assistant compact sheet shown (flags=$showFlags)")
+        hasPromptedInSession = false
+        UltronLog.d("Digital assistant compact popup shown (flags=$showFlags)")
 
         val app = hostContext.applicationContext as? UltronApp
         val hasMic = ContextCompat.checkSelfPermission(
@@ -330,6 +318,7 @@ class UltronVoiceInteractionSession(
         }
 
         startOrbPulse()
+        waveformView?.startAnimation()
         observeUiState(app)
     }
 
@@ -338,14 +327,23 @@ class UltronVoiceInteractionSession(
         uiCollectorJob = null
         orbAnimator?.cancel()
         orbAnimator = null
+        waveformView?.stopAnimation()
         super.onHide()
     }
 
     override fun onDestroy() {
         uiCollectorJob?.cancel()
         orbAnimator?.cancel()
+        waveformView?.stopAnimation()
         sessionScope.cancel()
         super.onDestroy()
+    }
+
+    private fun updateInputActionIcon() {
+        val hasText = !inputField?.text?.toString().isNullOrBlank()
+        actionIconBtn?.setImageResource(
+            if (hasText) R.drawable.ic_assist_send else R.drawable.ic_assist_mic
+        )
     }
 
     private fun observeUiState(app: UltronApp?) {
@@ -355,9 +353,29 @@ class UltronVoiceInteractionSession(
             combine(app.voiceStateHolder.state, app.voiceStateHolder.chatMessages) { ui, msgs ->
                 ui to msgs.lastOrNull()
             }.collect { (ui, lastMsg) ->
-                statusTextView?.text = ui.statusHeadline
-                bodyTextView?.text = lastMsg?.text ?: ui.transcriptLine
-                micButtonView?.text = if (ui.faceMode == UltronFaceMode.IDLE) "Mic" else "Stop"
+                val headline = when (ui.faceMode) {
+                    UltronFaceMode.LISTENING -> "Listening..."
+                    UltronFaceMode.SPEAKING -> "Speaking..."
+                    UltronFaceMode.THINKING -> "Thinking..."
+                    UltronFaceMode.IDLE -> if (hasPromptedInSession) "Ultron" else "Listening..."
+                }
+                statusTextView?.text = headline
+                waveformView?.updateAudio(ui.faceMode, ui.audioLevel)
+
+                val body = when {
+                    hasPromptedInSession && lastMsg != null -> lastMsg.text
+                    ui.faceMode != UltronFaceMode.IDLE &&
+                        ui.transcriptLine.isNotBlank() &&
+                        !ui.transcriptLine.startsWith("Say \"Ultron\"") &&
+                        !ui.transcriptLine.startsWith("Tap ") -> ui.transcriptLine
+                    else -> ""
+                }
+                if (body.isNotBlank()) {
+                    bodyTextView?.text = body
+                    bodyScrollView?.visibility = View.VISIBLE
+                } else {
+                    bodyScrollView?.visibility = View.GONE
+                }
             }
         }
     }
@@ -376,6 +394,7 @@ class UltronVoiceInteractionSession(
         val app = hostContext.applicationContext as? UltronApp ?: return
         val clean = prompt.trim()
         if (clean.isEmpty()) return
+        hasPromptedInSession = true
         val prior = app.voiceStateHolder.chatMessages.value
         app.voiceStateHolder.addMessage(ChatMessage(role = ChatRole.USER, text = clean, isVoice = false))
         val payload = app.multimodalPipeline.normalizeRequest(
@@ -389,7 +408,7 @@ class UltronVoiceInteractionSession(
             app.voiceStateHolder.update {
                 it.copy(
                     faceMode = UltronFaceMode.THINKING,
-                    statusHeadline = "Thinking",
+                    statusHeadline = "Thinking...",
                     transcriptLine = clean
                 )
             }
@@ -406,7 +425,7 @@ class UltronVoiceInteractionSession(
             app.voiceStateHolder.update {
                 it.copy(
                     faceMode = UltronFaceMode.IDLE,
-                    statusHeadline = "Standby",
+                    statusHeadline = "Ready",
                     transcriptLine = result.replyText
                 )
             }
@@ -442,31 +461,83 @@ class UltronVoiceInteractionSession(
         }
     }
 
-    private fun makeActionPill(label: String, onClick: () -> Unit): TextView {
-        return TextView(hostContext).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.bg_assist_chip)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            minWidth = dp(48)
-            minHeight = dp(48)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-    }
-
     private fun dp(value: Int): Int {
         return TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             value.toFloat(),
             hostContext.resources.displayMetrics
         ).toInt()
+    }
+}
+
+/**
+ * Symmetric crimson audio bar waveform for the system VoiceInteractionSession popup.
+ */
+private class UltronWaveformView(context: Context) : View(context) {
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF2439")
+        style = Paint.Style.FILL
+    }
+    private val rect = RectF()
+    private var phase = 0f
+    private var currentMode = UltronFaceMode.LISTENING
+    private var audioLevel = 0.35f
+
+    private var animator: ValueAnimator? = null
+
+    fun startAnimation() {
+        if (animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, (2f * PI).toFloat()).apply {
+            duration = 1100L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                phase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun stopAnimation() {
+        animator?.cancel()
+        animator = null
+    }
+
+    fun updateAudio(mode: UltronFaceMode, level: Float) {
+        currentMode = mode
+        audioLevel = level.coerceIn(0f, 1f)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val barCount = 27
+        val slotW = w / barCount
+        val barW = (slotW * 0.45f).coerceAtLeast(4f)
+        val midY = h / 2f
+        val maxH = h * 0.90f
+        val amp = when (currentMode) {
+            UltronFaceMode.SPEAKING -> 0.58f + audioLevel * 0.42f
+            UltronFaceMode.LISTENING -> 0.45f + audioLevel * 0.55f
+            UltronFaceMode.THINKING -> 0.50f
+            UltronFaceMode.IDLE -> 0.25f
+        }
+
+        for (i in 0 until barCount) {
+            val normCenter = 1f - abs((i - (barCount - 1) / 2f) / ((barCount - 1) / 2f))
+            val envelope = 0.25f + 0.75f * (normCenter * normCenter * 0.6f + normCenter * 0.4f)
+            val ripple = abs(sin(phase + i * 0.65f))
+            val barH = (barW + (maxH - barW) * envelope * (0.28f + 0.72f * ripple) * amp)
+                .coerceIn(barW, maxH)
+            val x = i * slotW + (slotW - barW) / 2f
+            val top = midY - barH / 2f
+            barPaint.alpha = (185 + (70 * normCenter).toInt()).coerceIn(0, 255)
+            rect.set(x, top, x + barW, top + barH)
+            canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+        }
     }
 }
