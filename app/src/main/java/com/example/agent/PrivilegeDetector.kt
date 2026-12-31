@@ -35,8 +35,8 @@ class PrivilegeDetector(
         val hasA11y = UltronAccessibilityService.isConnected()
 
         val preferred = when {
-            hasA11y -> ControlLayer.ACCESSIBILITY
             hasShizuku -> ControlLayer.SHIZUKU
+            hasA11y -> ControlLayer.ACCESSIBILITY
             hasRoot -> ControlLayer.ROOT_SU
             else -> ControlLayer.APP_INTENT
         }

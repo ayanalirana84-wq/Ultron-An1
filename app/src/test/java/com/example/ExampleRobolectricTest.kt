@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
 import android.media.AudioManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -18,7 +21,9 @@ import com.example.data.files.FilesRepository
 import com.example.permissions.PermissionManager
 import com.example.permissions.UltronPermissionKind
 import com.example.security.KeystoreVault
+import com.example.services.ScreenNodeSnapshot
 import com.example.services.ShizukuController
+import com.example.services.UltronAccessibilityService
 import com.example.tools.ConfirmationManager
 import com.example.voice.ChatMessage
 import com.example.voice.ChatRole
@@ -245,5 +250,103 @@ class ExampleRobolectricTest {
         assertTrue(UltronChatClient.isLikelyWebQuery("Dollar rate today"))
         assertFalse(UltronChatClient.isLikelyWebQuery("WhatsApp kholo"))
         assertFalse(UltronChatClient.isLikelyWebQuery("Flashlight on"))
+    }
+
+    @Test
+    fun accessibilityNodeMatcherRanksExactAndClickableTargets() {
+        val nodes = listOf(
+            ScreenNodeSnapshot(
+                index = 0,
+                text = "Settings header",
+                contentDescription = "",
+                className = "TextView",
+                clickable = false,
+                editable = false,
+                scrollable = false,
+                bounds = Rect(0, 0, 500, 100)
+            ),
+            ScreenNodeSnapshot(
+                index = 1,
+                text = "Send",
+                contentDescription = "Send message",
+                className = "ImageButton",
+                viewId = "send_btn",
+                clickable = true,
+                editable = false,
+                scrollable = false,
+                bounds = Rect(900, 2000, 1050, 2120)
+            ),
+            ScreenNodeSnapshot(
+                index = 2,
+                text = "",
+                contentDescription = "",
+                hintText = "Search videos",
+                className = "EditText",
+                viewId = "search_edit_text",
+                clickable = true,
+                editable = true,
+                scrollable = false,
+                bounds = Rect(40, 120, 900, 220)
+            )
+        )
+
+        assertEquals(1, UltronAccessibilityService.findBestMatchingNode(nodes, "send", null)?.index)
+        assertEquals(2, UltronAccessibilityService.findBestMatchingNode(nodes, "Search videos", null)?.index)
+        assertEquals(1, UltronAccessibilityService.findBestMatchingNode(nodes, "send_btn", null)?.index)
+        assertEquals(2, UltronAccessibilityService.findBestMatchingNode(nodes, null, 2)?.index)
+    }
+
+    @Test
+    fun shizukuXmlParserExtractsBoundsAndRedactsPasswords() {
+        val sampleXml = """
+            <hierarchy rotation="0">
+              <node index="0" text="Wi-Fi" resource-id="com.android.settings:id/title" class="android.widget.TextView" package="com.android.settings" clickable="true" enabled="true" bounds="[48,300][420,380]" />
+              <node index="1" text="secret123" password="true" class="android.widget.EditText" package="com.android.settings" clickable="true" enabled="true" bounds="[48,400][800,500]" />
+            </hierarchy>
+        """.trimIndent()
+        val (pkg, parsed) = ShizukuController.parseUiAutomatorXml(sampleXml)
+        assertEquals("com.android.settings", pkg)
+        assertEquals(2, parsed.size)
+        assertEquals("Wi-Fi", parsed[0].text)
+        assertEquals("title", parsed[0].viewId)
+        assertEquals("[REDACTED_PASSWORD_FIELD]", parsed[1].text)
+    }
+
+    @Test
+    fun assistIntentsTargetCompactOverlayActivity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+
+        val assistHandlers = pm.queryIntentActivities(Intent(Intent.ACTION_ASSIST), 0)
+        assertTrue(
+            assistHandlers.any { it.activityInfo.name == UltronAssistOverlayActivity::class.java.name }
+        )
+
+        val voiceCmdHandlers = pm.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0)
+        assertTrue(
+            voiceCmdHandlers.any { it.activityInfo.name == UltronAssistOverlayActivity::class.java.name }
+        )
+    }
+
+    @Test
+    fun voiceServiceAndBootReceiverAreRegistered() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+        val voiceSvcInfo = pm.getServiceInfo(
+            ComponentName(context, com.example.services.UltronVoiceService::class.java),
+            0
+        )
+        assertNotNull(voiceSvcInfo)
+        val bootInfo = pm.getReceiverInfo(
+            ComponentName(context, com.example.services.UltronBootReceiver::class.java),
+            0
+        )
+        assertNotNull(bootInfo)
+    }
+
+    @Test
+    fun versionIsBumpedTo25() {
+        assertEquals("2.5", BuildConfig.VERSION_NAME)
+        assertEquals(3, BuildConfig.VERSION_CODE)
     }
 }

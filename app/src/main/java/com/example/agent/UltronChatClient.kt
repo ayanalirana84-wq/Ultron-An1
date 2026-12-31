@@ -294,6 +294,70 @@ class UltronChatClient(
             )
         }
 
+        val mediaAction = when (norm) {
+            "play", "pause", "play pause", "resume", "music pause", "music play", "gaana chalao", "gaana roko" -> "play_pause"
+            "next song", "next track", "skip song", "next music", "agla gaana" -> "next"
+            "previous song", "previous track", "prev song", "pichla gaana" -> "previous"
+            else -> null
+        }
+        if (mediaAction != null) {
+            val res = toolExecutor.execute("control_media", JSONObject().put("action", mediaAction))
+            val ok = res.optString("status") == "ok"
+            return ChatTurnResult(
+                success = ok,
+                replyText = res.optString("message").ifBlank { "Media updated." },
+                usedTools = listOf("control_media")
+            )
+        }
+
+        val volumeStep = when (norm) {
+            "volume up", "increase volume", "awaz tez karo", "awaz barhao" -> "up"
+            "volume down", "decrease volume", "awaz kam karo" -> "down"
+            "mute", "volume mute", "awaz band karo" -> "mute"
+            else -> null
+        }
+        if (volumeStep != null) {
+            val res = toolExecutor.execute(
+                "set_volume",
+                JSONObject().put("stream", "media").put("step", volumeStep)
+            )
+            val ok = res.optString("status") == "ok"
+            return ChatTurnResult(
+                success = ok,
+                replyText = res.optString("message").ifBlank { "Volume updated." },
+                usedTools = listOf("set_volume")
+            )
+        }
+
+        if (norm in setOf(
+                "battery status", "check battery", "battery percentage", "battery kitni hai",
+                "device status", "storage status", "check storage", "device info"
+            )
+        ) {
+            val info = toolExecutor.execute("get_device_info", JSONObject())
+            val bat = info.optJSONObject("battery")
+            val sto = info.optJSONObject("storage")
+            val ram = info.optJSONObject("ram")
+            val net = info.optJSONObject("network")
+            val pct = bat?.optInt("level_percent", -1) ?: -1
+            val charging = if (bat?.optBoolean("is_charging") == true) " (charging)" else ""
+            val freeGb = sto?.optString("free_gb", "?")
+            val totalGb = sto?.optString("total_gb", "?")
+            val ramAvail = ram?.optString("available_gb", "?")
+            val netType = net?.optString("type", "Unknown")
+            val summary = buildString {
+                if (pct >= 0) append("Battery: $pct%$charging. ")
+                append("Storage free: $freeGb / $totalGb GB. ")
+                append("RAM available: $ramAvail GB. ")
+                append("Network: $netType.")
+            }
+            return ChatTurnResult(
+                success = true,
+                replyText = summary.trim(),
+                usedTools = listOf("get_device_info")
+            )
+        }
+
         return null
     }
 

@@ -3,6 +3,8 @@ package com.example.agent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 
 data class AppSubTarget(
@@ -120,12 +122,56 @@ class AppCapabilityRegistry(private val context: Context) {
             ),
             commonAnchors = listOf("Search settings", "Network", "Connected devices", "Apps", "Battery"),
             fallbackSearchHint = "Search settings"
+        ),
+        AppCapability(
+            displayName = "Chrome",
+            candidatePackages = listOf("com.android.chrome", "com.chrome.beta", "org.mozilla.firefox", "com.sec.android.app.sbrowser"),
+            subTargets = listOf(
+                AppSubTarget("tabs", listOf("tabs", "open tabs"), uiAnchors = listOf("New tab", "Tabs")),
+                AppSubTarget("downloads", listOf("chrome downloads", "downloads"), uiAnchors = listOf("Downloads"))
+            ),
+            commonAnchors = listOf("Search or type URL", "Home", "Tabs", "More options"),
+            fallbackSearchHint = "Search or type URL"
+        ),
+        AppCapability(
+            displayName = "Clock",
+            candidatePackages = listOf("com.google.android.deskclock", "com.sec.android.app.clockpackage", "com.android.deskclock"),
+            subTargets = listOf(
+                AppSubTarget("alarm", listOf("alarm", "alarms"), intentAction = AlarmClock.ACTION_SHOW_ALARMS, uiAnchors = listOf("Alarm")),
+                AppSubTarget("timer", listOf("timer", "timers"), intentAction = AlarmClock.ACTION_SHOW_TIMERS, uiAnchors = listOf("Timer"))
+            ),
+            commonAnchors = listOf("Alarm", "Clock", "Timer", "Stopwatch")
+        ),
+        AppCapability(
+            displayName = "Camera",
+            candidatePackages = listOf("com.android.camera", "com.google.android.GoogleCamera", "com.sec.android.app.camera", "com.oplus.camera"),
+            subTargets = listOf(
+                AppSubTarget("photo", listOf("photo", "picture"), intentAction = MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA),
+                AppSubTarget("video", listOf("video", "record video"), intentAction = MediaStore.INTENT_ACTION_VIDEO_CAMERA)
+            ),
+            commonAnchors = listOf("Shutter", "Video", "Photo")
+        ),
+        AppCapability(
+            displayName = "Phone",
+            candidatePackages = listOf("com.google.android.dialer", "com.samsung.android.dialer", "com.android.dialer"),
+            subTargets = listOf(
+                AppSubTarget("dial", listOf("dialer", "keypad", "call"), intentAction = Intent.ACTION_DIAL, uiAnchors = listOf("Recents", "Contacts", "Keypad"))
+            ),
+            commonAnchors = listOf("Recents", "Contacts", "Favorites", "Keypad")
+        ),
+        AppCapability(
+            displayName = "Play Store",
+            candidatePackages = listOf("com.android.vending"),
+            subTargets = listOf(
+                AppSubTarget("apps", listOf("store", "play store", "apps"), uiAnchors = listOf("Games", "Apps", "Search"))
+            ),
+            commonAnchors = listOf("Search", "Apps", "Games", "Install", "Update"),
+            fallbackSearchHint = "Search apps"
         )
     )
 
     fun resolveInstalledPackage(appQuery: String): String? {
         val clean = appQuery.trim().lowercase()
-        // Check known capabilities first
         capabilities.firstOrNull { cap ->
             cap.displayName.lowercase() == clean ||
                 clean.contains(cap.displayName.lowercase()) ||
@@ -134,7 +180,6 @@ class AppCapabilityRegistry(private val context: Context) {
             cap.candidatePackages.firstOrNull { isPackageInstalled(it) }?.let { return it }
         }
 
-        // Dynamic PackageManager search across installed launcher apps
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val apps = pm.queryIntentActivities(mainIntent, 0)

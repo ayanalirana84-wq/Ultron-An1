@@ -2,6 +2,7 @@ package com.example.services
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -17,12 +18,14 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.UltronApp
+import com.example.UltronAssistOverlayActivity
 import com.example.core.UltronLog
 import com.example.voice.LiveVoiceSessionClient
 import com.example.voice.OnDeviceWakeWordDetector
@@ -42,6 +45,10 @@ class UltronVoiceService : Service() {
     private lateinit var liveClient: LiveVoiceSessionClient
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenReceiverRegistered = false
+    @Volatile
+    private var isExplicitShutdown = false
+    @Volatile
+    private var isWakeWordEnabledCached = true
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -129,11 +136,16 @@ class UltronVoiceService : Service() {
         app.voiceStateHolder.update { it.copy(isServiceActive = true) }
 
         when (intent?.action) {
-            ACTION_WAKE_NOW -> activateLiveSession()
+            ACTION_WAKE_NOW -> {
+                isExplicitShutdown = false
+                activateLiveSession()
+            }
             ACTION_STOP_LIVE -> {
+                isExplicitShutdown = false
                 liveClient.stopSession()
             }
             ACTION_SHUTDOWN -> {
+                isExplicitShutdown = true
                 wakeWordDetector.stop()
                 liveClient.stopSession()
                 releaseTransientWakeLock()
@@ -149,8 +161,10 @@ class UltronVoiceService : Service() {
                 stopSelf()
             }
             else -> {
+                isExplicitShutdown = false
                 serviceScope.launch {
                     val settings = app.preferences.currentSettings()
+                    isWakeWordEnabledCached = settings.wakeWordEnabled
                     if (settings.wakeWordEnabled && hasMicPermission()) {
                         startWakeWordStandby()
                     } else {
@@ -175,9 +189,8 @@ class UltronVoiceService : Service() {
         val km = getSystemService(KeyguardManager::class.java)
         val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
         if (screenOffOrLocked && (Settings.canDrawOverlays(this) || app.permissionManager.isDigitalAssistantEnabled())) {
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
+            val launchIntent = Intent(this, UltronAssistOverlayActivity::class.java).apply {
                 action = Intent.ACTION_ASSIST
-                putExtra(MainActivity.EXTRA_FROM_ASSIST, true)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -314,6 +327,34 @@ class UltronVoiceService : Service() {
     private fun hasMicPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!isExplicitShutdown &&
+            isWakeWordEnabledCached &&
+            hasMicPermission() &&
+            app.keystoreVault.hasCoreAccessKey()
+        ) {
+            scheduleStandbyRestart()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun scheduleStandbyRestart() {
+        runCatching {
+            val restartIntent = Intent(applicationContext, UltronVoiceService::class.java).apply {
+                action = ACTION_START_STANDBY
+            }
+            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 4209, restartIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, 4209, restartIntent, flags)
+            }
+            val am = getSystemService(AlarmManager::class.java) ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + 1200L
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+        }
     }
 
     override fun onDestroy() {

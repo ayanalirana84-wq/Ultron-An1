@@ -56,6 +56,7 @@ fun SettingsScreen(
     onReviewPermissions: () -> Unit,
     onShizukuAction: () -> Unit,
     onSetDefaultAssistant: () -> Unit,
+    onPreviewAssistantOverlay: () -> Unit,
     onToggleWakeWord: () -> Unit,
     onToggleWebAccess: () -> Unit,
     onToggleAskBeforeRisky: () -> Unit,
@@ -178,8 +179,8 @@ fun SettingsScreen(
 
     if (showAboutDialog) {
         UltronInfoDialog(
-            title = "Ultron by RonzLabs",
-            body = "Ultron is your personal Android voice assistant designed for fast, private, operator-first phone control.\n\nCreator: Muhammad Ayan Ali\nContact: ronzlabsofficial@gmail.com",
+            title = "Ultron by RonzLabs (v2.5)",
+            body = "Ultron v2.5 is your personal Android voice and digital assistant with compact floating overlay UI, Shizuku & Accessibility control, and anytime wake-word recovery.\n\nCreator: Muhammad Ayan Ali\nContact: ronzlabsofficial@gmail.com",
             confirmLabel = "Close",
             onConfirm = { showAboutDialog = false },
             onDismiss = { showAboutDialog = false }
@@ -253,10 +254,19 @@ fun SettingsScreen(
                     }
                     item {
                         UltronCardRow(
+                            title = "Mini assistant overlay",
+                            actionLabel = "Preview",
+                            onActionClick = onPreviewAssistantOverlay,
+                            modifier = Modifier.iosStaggeredEnter(4),
+                            testTag = "setting_assist_overlay"
+                        )
+                    }
+                    item {
+                        UltronCardRow(
                             title = "Wake word: Ultron",
                             actionLabel = if (settings.wakeWordEnabled) "On" else "Off",
                             onActionClick = onToggleWakeWord,
-                            modifier = Modifier.iosStaggeredEnter(4),
+                            modifier = Modifier.iosStaggeredEnter(5),
                             testTag = "setting_wake_word"
                         )
                     }
@@ -265,7 +275,7 @@ fun SettingsScreen(
                             title = "Web access",
                             actionLabel = if (settings.webAccessEnabled) "On" else "Off",
                             onActionClick = onToggleWebAccess,
-                            modifier = Modifier.iosStaggeredEnter(5),
+                            modifier = Modifier.iosStaggeredEnter(6),
                             testTag = "setting_web_access"
                         )
                     }
@@ -274,7 +284,7 @@ fun SettingsScreen(
                             title = "Ask before risky actions",
                             actionLabel = if (settings.askBeforeRiskyActions) "On" else "Off",
                             onActionClick = onToggleAskBeforeRisky,
-                            modifier = Modifier.iosStaggeredEnter(6),
+                            modifier = Modifier.iosStaggeredEnter(7),
                             testTag = "setting_ask_risky"
                         )
                     }
@@ -283,7 +293,7 @@ fun SettingsScreen(
                             title = "Voice",
                             actionLabel = settings.selectedVoice,
                             onActionClick = onCycleVoice,
-                            modifier = Modifier.iosStaggeredEnter(7),
+                            modifier = Modifier.iosStaggeredEnter(8),
                             testTag = "setting_voice"
                         )
                     }
@@ -292,7 +302,7 @@ fun SettingsScreen(
                             title = "Activity log",
                             actionLabel = "View",
                             onActionClick = { showActivityLogDialog = true },
-                            modifier = Modifier.iosStaggeredEnter(8),
+                            modifier = Modifier.iosStaggeredEnter(9),
                             testTag = "setting_activity_log"
                         )
                     }
@@ -301,7 +311,7 @@ fun SettingsScreen(
                             title = "About RonzLabs",
                             actionLabel = "Open",
                             onActionClick = { showAboutDialog = true },
-                            modifier = Modifier.iosStaggeredEnter(9),
+                            modifier = Modifier.iosStaggeredEnter(10),
                             testTag = "setting_about"
                         )
                     }

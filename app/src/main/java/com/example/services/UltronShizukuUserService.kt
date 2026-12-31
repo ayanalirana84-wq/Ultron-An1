@@ -40,7 +40,7 @@ class UltronShizukuUserService : IUltronShellService.Stub() {
             val outThread = Thread {
                 stdoutReader.useLines { lines ->
                     lines.forEach { line ->
-                        if (outBuilder.length < 16_000) {
+                        if (outBuilder.length < 64_000) {
                             outBuilder.append(line).append('\n')
                         }
                     }
@@ -49,7 +49,7 @@ class UltronShizukuUserService : IUltronShellService.Stub() {
             val errThread = Thread {
                 stderrReader.useLines { lines ->
                     lines.forEach { line ->
-                        if (errBuilder.length < 8_000) {
+                        if (errBuilder.length < 12_000) {
                             errBuilder.append(line).append('\n')
                         }
                     }
@@ -58,7 +58,7 @@ class UltronShizukuUserService : IUltronShellService.Stub() {
             outThread.start()
             errThread.start()
 
-            val finished = proc.waitFor(15, TimeUnit.SECONDS)
+            val finished = proc.waitFor(25, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
                 return JSONObject()
@@ -67,8 +67,8 @@ class UltronShizukuUserService : IUltronShellService.Stub() {
                     .put("stderr", "Command timed out")
                     .toString()
             }
-            outThread.join(1000)
-            errThread.join(1000)
+            outThread.join(1200)
+            errThread.join(1200)
 
             JSONObject()
                 .put("exit_code", proc.exitValue())

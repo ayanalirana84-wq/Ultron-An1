@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,9 +43,10 @@ class AutonomousReActLoop(
     private val confirmationManager: ConfirmationManager
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val _steps = MutableStateFlow<List<AgentStepReport>>(emptyList())
@@ -87,7 +89,6 @@ class AutonomousReActLoop(
                 "Inspect the attached image or file and summarize what action can be taken."
             }
 
-            // Fast path 1: Direct app/sub-screen intent & deep link resolution when goal is a direct navigation request
             if (isDirectNavigationGoal(effectiveGoal) && payload.attachments.isEmpty()) {
                 val fastResult = tryDirectSubscreenNavigation(effectiveGoal, payload.constraints.dryRun)
                 if (fastResult != null) {
@@ -111,13 +112,12 @@ class AutonomousReActLoop(
             val historyLog = mutableListOf<String>()
             var retriesForCurrentSubgoal = 0
             var lastVerifiedState = observeScreenSummary().first
-            val maxMacroSteps = 10
+            val maxMacroSteps = 12
 
             for (stepIdx in 1..maxMacroSteps) {
                 val (pkg, uiSummary, nodes) = observeScreenSummary()
                 lastVerifiedState = "Screen: $pkg (${nodes.size} elements)"
 
-                // Fast path 2: Check cached verified trace on first step
                 if (stepIdx == 1 && !payload.constraints.dryRun) {
                     val (w, h) = getScreenDimensions()
                     val cached = memoryRepository.findActionTrace(pkg, effectiveGoal, w, h)
@@ -208,14 +208,14 @@ class AutonomousReActLoop(
                 pushStep("Act", "$tool: $msg")
                 historyLog.add("Step $stepIdx [$tool ${args.toString().take(120)}] -> ${if (statusOk) "OK" else "ERR"}: $msg")
 
-                delay(450)
+                delay(420)
                 val (postPkg, _, postNodes) = observeScreenSummary()
                 val verifiedLabel = "Screen: $postPkg (${postNodes.size} elements)"
                 lastVerifiedState = verifiedLabel
 
                 if (statusOk) {
                     retriesForCurrentSubgoal = 0
-                    if (tool in setOf("open_target", "tap", "swipe", "type_text")) {
+                    if (tool in setOf("open_target", "tap", "long_press", "swipe", "scroll_to_text", "type_text", "press_key")) {
                         recordedTrace.add(RecordedStep(tool, args))
                     }
                     pushStep("Verify", "Verified state on $postPkg", verifiedLabel)
@@ -235,7 +235,7 @@ class AutonomousReActLoop(
                             verified = lastVerifiedState,
                             blocker = msg,
                             nextOptions = listOf(
-                                "Ensure Accessibility or Shizuku is active",
+                                "Ensure Screen Control or Shizuku is active",
                                 "Open target app manually and retry",
                                 "Check Dry-Run or Root settings"
                             )
@@ -248,7 +248,7 @@ class AutonomousReActLoop(
             return buildFailureReport(
                 summary = "Reached maximum autonomous steps without explicit completion.",
                 verified = lastVerifiedState,
-                blocker = "Step budget reached (10 steps)",
+                blocker = "Step budget reached ($maxMacroSteps steps)",
                 nextOptions = listOf("Give a narrower sub-goal", "Inspect current screen and retry")
             )
         } finally {
@@ -276,7 +276,7 @@ class AutonomousReActLoop(
         val intent = appRegistry.buildTargetIntent(goal) ?: return null
         return try {
             context.startActivity(intent)
-            delay(850)
+            delay(800)
             val (pkg, _, nodes) = observeScreenSummary()
             val anchors = appRegistry.getUiAnchorsFor(pkg, sub?.key)
             val matchedAnchor = nodes.any { n ->
@@ -315,7 +315,7 @@ class AutonomousReActLoop(
             val args = item.optJSONObject("args") ?: JSONObject()
             val res = executeContractTool(tool, args, constraints)
             if (res.optString("status") != "ok") return false
-            delay(400)
+            delay(380)
         }
         return true
     }
@@ -327,13 +327,15 @@ class AutonomousReActLoop(
         retryCount: Int,
         dryRun: Boolean
     ): Boolean {
+        if (dryRun) return false
         val svc = UltronAccessibilityService.instance
-        if (svc == null || dryRun) return false
+        val shizukuReady = shizukuController.state.value.isReady
+        if (svc == null && !shizukuReady) return false
 
-        // 1) Dismiss safe overlays / ads / non-destructive prompts
+        // 1) Dismiss safe overlays / ads / permission banners
         val safeDismissLabels = listOf(
             "Dismiss", "Not now", "No thanks", "Skip", "Close", "Later",
-            "While using the app", "Only this time", "Got it"
+            "While using the app", "Only this time", "Allow", "Got it", "Continue", "OK"
         )
         val overlayMatch = nodes.firstOrNull { node ->
             node.clickable && safeDismissLabels.any { lbl ->
@@ -341,7 +343,14 @@ class AutonomousReActLoop(
             }
         }
         if (overlayMatch != null) {
-            val clicked = svc.tapByTextOrIndex(null, overlayMatch.index)
+            val clicked = when {
+                svc != null -> svc.tapSnapshotNode(overlayMatch)
+                shizukuReady -> shizukuController.inputTap(
+                    overlayMatch.bounds.centerX(),
+                    overlayMatch.bounds.centerY()
+                ).getOrNull()?.isSuccess == true
+                else -> false
+            }
             if (clicked) {
                 pushStep("Recover", "Dismissed overlay '${overlayMatch.text.ifBlank { overlayMatch.contentDescription }}'")
                 delay(400)
@@ -349,33 +358,46 @@ class AutonomousReActLoop(
             }
         }
 
-        // 2) Try alternative navigation paths (search bar, overflow menu, or back + re-entry)
+        // 2) Try alternative human-like discovery paths
         when (retryCount) {
             1 -> {
+                // Scroll down in case target is below the current viewport
+                val scrolled = when {
+                    svc != null -> svc.scrollScreen("down")
+                    shizukuReady -> {
+                        val (w, h) = getScreenDimensions()
+                        shizukuController.inputSwipe(w / 2, (h * 0.72).toInt(), w / 2, (h * 0.30).toInt())
+                            .getOrNull()?.isSuccess == true
+                    }
+                    else -> false
+                }
+                if (scrolled) {
+                    pushStep("Recover", "Scrolled down to reveal more items")
+                    delay(380)
+                    return true
+                }
+            }
+            2 -> {
                 val searchHint = nodes.firstOrNull {
                     it.text.contains("Search", true) || it.contentDescription.contains("Search", true)
                 }
-                if (searchHint != null && svc.tapByTextOrIndex(null, searchHint.index)) {
+                val tapped = if (searchHint != null) {
+                    svc?.tapSnapshotNode(searchHint)
+                        ?: shizukuController.inputTap(searchHint.bounds.centerX(), searchHint.bounds.centerY())
+                            .getOrNull()?.isSuccess == true
+                } else false
+                if (tapped) {
                     pushStep("Recover", "Opened in-app Search bar for alternative path")
                     delay(350)
                     return true
                 }
             }
-            2 -> {
-                val overflow = nodes.firstOrNull {
-                    it.contentDescription.contains("More options", true) ||
-                        it.text.equals("More", true)
-                }
-                if (overflow != null && svc.tapByTextOrIndex(null, overflow.index)) {
-                    pushStep("Recover", "Opened overflow menu")
-                    delay(350)
-                    return true
-                }
-            }
             else -> {
-                if (svc.goBack()) {
+                val backed = svc?.goBack()
+                    ?: (shizukuReady && shizukuController.inputKeyName("back").getOrNull()?.isSuccess == true)
+                if (backed) {
                     pushStep("Recover", "Pressed Back to recover from stuck state on $activePkg")
-                    delay(450)
+                    delay(420)
                     val retryIntent = appRegistry.buildTargetIntent(goal)
                     if (retryIntent != null) {
                         runCatching { context.startActivity(retryIntent) }
@@ -403,17 +425,29 @@ class AutonomousReActLoop(
                 }
                 val intent = appRegistry.buildTargetIntent(target, sub, pkg)
                 if (intent != null) {
-                    try {
+                    val launched = runCatching {
                         context.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (launched) {
                         delay(500)
-                        ok("Opened $target${if (sub != null) " ($sub)" else ""}")
-                    } catch (t: Throwable) {
-                        err(t.message ?: "Unable to launch $target")
+                        return ok("Opened $target${if (sub != null) " ($sub)" else ""}")
                     }
-                } else {
-                    val fallback = UltronAccessibilityService.openAppByName(context, target)
-                    if (fallback) ok("Opened $target") else err("Could not find installed target '$target'")
                 }
+                val fallback = UltronAccessibilityService.openAppByName(context, target)
+                if (fallback) {
+                    delay(500)
+                    return ok("Opened $target")
+                }
+                val resolvedPkg = pkg ?: appRegistry.resolveInstalledPackage(target)
+                if (!resolvedPkg.isNullOrBlank() && shizukuController.state.value.isReady) {
+                    val shizukuLaunch = shizukuController.launchPackage(resolvedPkg)
+                    if (shizukuLaunch.getOrNull()?.isSuccess == true) {
+                        delay(500)
+                        return ok("Opened $target via Shizuku")
+                    }
+                }
+                err("Could not find or launch target '$target'")
             }
 
             "inspect_ui" -> {
@@ -443,14 +477,95 @@ class AutonomousReActLoop(
                     return ok("[DRY RUN] Would tap ${query ?: index?.let { "#$it" } ?: "($x, $y)"}")
                 }
                 val svc = UltronAccessibilityService.instance
+                val shizukuReady = shizukuController.state.value.isReady
                 val tapped = when {
-                    svc != null && (query != null || index != null) -> svc.tapByTextOrIndex(query, index)
-                    svc != null && hasCoords -> svc.tapCoordinates(x, y)
-                    hasCoords && shizukuController.state.value.isReady ->
+                    svc != null && (query != null || index != null) ->
+                        svc.tapByTextOrIndex(query, index) ||
+                            (shizukuReady && shizukuController.tapByTextOrIndex(query, index))
+                    shizukuReady && (query != null || index != null) ->
+                        shizukuController.tapByTextOrIndex(query, index)
+                    svc != null && hasCoords ->
+                        svc.tapCoordinates(x, y) ||
+                            (shizukuReady && shizukuController.inputTap(x.toInt(), y.toInt()).getOrNull()?.isSuccess == true)
+                    hasCoords && shizukuReady ->
                         shizukuController.inputTap(x.toInt(), y.toInt()).getOrNull()?.isSuccess == true
                     else -> false
                 }
                 if (tapped) ok("Tapped target") else err("Target not found or control unavailable")
+            }
+
+            "long_press" -> {
+                val query = args.optString("query").takeIf { it.isNotBlank() }
+                val index = if (args.has("index") && !args.isNull("index")) args.optInt("index") else null
+                val hasCoords = args.has("x") && args.has("y")
+                val x = args.optDouble("x", 0.0).toFloat()
+                val y = args.optDouble("y", 0.0).toFloat()
+                if (dryRun) {
+                    return ok("[DRY RUN] Would long-press ${query ?: index?.let { "#$it" } ?: "($x, $y)"}")
+                }
+                val svc = UltronAccessibilityService.instance
+                val shizukuReady = shizukuController.state.value.isReady
+                val done = when {
+                    svc != null && (query != null || index != null) -> svc.longPressByTextOrIndex(query, index)
+                    shizukuReady && (query != null || index != null) -> shizukuController.longPressByTextOrIndex(query, index)
+                    svc != null && hasCoords -> svc.longPressCoordinates(x, y)
+                    hasCoords && shizukuReady -> shizukuController.inputLongPress(x.toInt(), y.toInt()).getOrNull()?.isSuccess == true
+                    else -> false
+                }
+                if (done) ok("Long-pressed target") else err("Long-press failed")
+            }
+
+            "scroll_to_text" -> {
+                val query = args.optString("query").trim()
+                val direction = args.optString("direction", "down")
+                if (query.isBlank()) return err("Query is required for scroll_to_text")
+                if (dryRun) return ok("[DRY RUN] Would scroll $direction until '$query' appears")
+
+                val svc = UltronAccessibilityService.instance
+                if (svc != null) {
+                    val found = svc.scrollToText(query, maxScrolls = 5, direction = direction)
+                    if (found != null) {
+                        return ok("Found '$query' at (${found.bounds.centerX()}, ${found.bounds.centerY()})")
+                            .put("index", found.index)
+                            .put("center_x", found.bounds.centerX())
+                            .put("center_y", found.bounds.centerY())
+                    }
+                } else if (shizukuController.state.value.isReady) {
+                    val (w, h) = getScreenDimensions()
+                    repeat(5) { step ->
+                        val (_, nodes) = shizukuController.dumpScreenNodes()
+                        val match = UltronAccessibilityService.findBestMatchingNode(nodes, query, null)
+                        if (match != null) {
+                            return ok("Found '$query' via Shizuku at (${match.bounds.centerX()}, ${match.bounds.centerY()})")
+                                .put("index", match.index)
+                        }
+                        if (step < 4) {
+                            if (direction.equals("up", true)) {
+                                shizukuController.inputSwipe(w / 2, (h * 0.3).toInt(), w / 2, (h * 0.75).toInt())
+                            } else {
+                                shizukuController.inputSwipe(w / 2, (h * 0.75).toInt(), w / 2, (h * 0.25).toInt())
+                            }
+                            delay(380)
+                        }
+                    }
+                }
+                err("Could not find '$query' after scrolling")
+            }
+
+            "press_key" -> {
+                val key = args.optString("key", "back").trim().lowercase()
+                if (dryRun) return ok("[DRY RUN] Would press $key")
+                val svc = UltronAccessibilityService.instance
+                val shizukuReady = shizukuController.state.value.isReady
+                val okPressed = when (key) {
+                    "back" -> svc?.goBack() ?: (shizukuReady && shizukuController.inputKeyName("back").getOrNull()?.isSuccess == true)
+                    "home" -> svc?.goHome() ?: (shizukuReady && shizukuController.inputKeyName("home").getOrNull()?.isSuccess == true)
+                    "recents" -> svc?.openRecents() ?: (shizukuReady && shizukuController.inputKeyName("recents").getOrNull()?.isSuccess == true)
+                    "notifications" -> svc?.openNotifications() ?: (shizukuReady && shizukuController.inputKeyName("notifications").getOrNull()?.isSuccess == true)
+                    "quick_settings" -> svc?.openQuickSettings() ?: (shizukuReady && shizukuController.inputKeyName("quick_settings").getOrNull()?.isSuccess == true)
+                    else -> shizukuReady && shizukuController.inputKeyName(key).getOrNull()?.isSuccess == true
+                }
+                if (okPressed) ok("Pressed $key") else err("Could not press key '$key'")
             }
 
             "swipe" -> {
@@ -460,6 +575,7 @@ class AutonomousReActLoop(
                     return ok("[DRY RUN] Would swipe ${if (dir.isNotBlank()) dir else "coordinates"}")
                 }
                 val svc = UltronAccessibilityService.instance
+                val shizukuReady = shizukuController.state.value.isReady
                 val swiped = when {
                     svc != null && hasCoords -> svc.swipeCoordinates(
                         args.optDouble("x1").toFloat(),
@@ -468,9 +584,18 @@ class AutonomousReActLoop(
                         args.optDouble("y2").toFloat()
                     )
                     svc != null && dir.isNotBlank() -> svc.swipeDirection(dir)
-                    hasCoords && shizukuController.state.value.isReady -> shizukuController.inputSwipe(
+                    hasCoords && shizukuReady -> shizukuController.inputSwipe(
                         args.optInt("x1"), args.optInt("y1"), args.optInt("x2"), args.optInt("y2")
                     ).getOrNull()?.isSuccess == true
+                    dir.isNotBlank() && shizukuReady -> {
+                        val (w, h) = getScreenDimensions()
+                        when (dir) {
+                            "left" -> shizukuController.inputSwipe((w * 0.8).toInt(), h / 2, (w * 0.2).toInt(), h / 2)
+                            "right" -> shizukuController.inputSwipe((w * 0.2).toInt(), h / 2, (w * 0.8).toInt(), h / 2)
+                            "up" -> shizukuController.inputSwipe(w / 2, (h * 0.75).toInt(), w / 2, (h * 0.25).toInt())
+                            else -> shizukuController.inputSwipe(w / 2, (h * 0.25).toInt(), w / 2, (h * 0.75).toInt())
+                        }.getOrNull()?.isSuccess == true
+                    }
                     else -> false
                 }
                 if (swiped) ok("Swiped screen") else err("Swipe failed")
@@ -481,15 +606,24 @@ class AutonomousReActLoop(
                 if (isBlockedSecretText(text)) {
                     return err("Refused: Ultron never handles passwords, OTPs, or payment details.")
                 }
+                val submit = args.optBoolean("submit", false)
                 if (dryRun) {
                     return ok("[DRY RUN] Would type text into ${args.optString("target_hint", "focused field")}")
                 }
                 val hint = args.optString("target_hint").takeIf { it.isNotBlank() }
                 val svc = UltronAccessibilityService.instance
+                val shizukuReady = shizukuController.state.value.isReady
                 val okTyped = when {
-                    svc != null -> svc.typeText(text, hint)
-                    shizukuController.state.value.isReady ->
-                        shizukuController.inputText(text).getOrNull()?.isSuccess == true
+                    svc != null -> {
+                        val res = svc.typeText(text, hint, submitIme = submit)
+                        if (res && submit && shizukuReady) {
+                            // Backup enter key in case app ignores Accessibility IME enter
+                            shizukuController.inputKeyName("enter")
+                        }
+                        res || (shizukuReady && shizukuController.inputText(text, pressEnter = submit).getOrNull()?.isSuccess == true)
+                    }
+                    shizukuReady ->
+                        shizukuController.inputText(text, pressEnter = submit).getOrNull()?.isSuccess == true
                     else -> false
                 }
                 if (okTyped) ok("Text entered") else err("No editable field found")
@@ -547,7 +681,7 @@ class AutonomousReActLoop(
                 ).fold(
                     onSuccess = { res ->
                         if (res.isSuccess) {
-                            ok("Shell output").put("stdout", res.stdout.take(2500))
+                            ok("Shell output").put("stdout", res.stdout.take(3500))
                         } else {
                             err(res.stderr.ifBlank { "Exit code ${res.exitCode}" })
                         }
@@ -633,7 +767,7 @@ class AutonomousReActLoop(
         history: List<String>
     ): JSONObject? = withContext(Dispatchers.IO) {
         val promptText = buildString {
-            appendLine("You are ULTRON autonomous phone controller by RonzLabs.")
+            appendLine("You are ULTRON autonomous phone controller by RonzLabs. Reason like a careful human user operating Android.")
             appendLine("Goal: $goal")
             appendLine("Constraints: dryRun=${payload.constraints.dryRun}, allowRoot=${payload.constraints.allowRoot}")
             appendLine("Privileges: ${privs.summaryBadges().joinToString(", ")}")
@@ -659,8 +793,11 @@ class AutonomousReActLoop(
             appendLine("- open_target: {target, sub_screen, package_name}")
             appendLine("- inspect_ui: {include_screenshot}")
             appendLine("- tap: {query, index, x, y}")
+            appendLine("- long_press: {query, index, x, y}")
+            appendLine("- scroll_to_text: {query, direction}")
             appendLine("- swipe: {direction, x1, y1, x2, y2}")
-            appendLine("- type_text: {text, target_hint}")
+            appendLine("- type_text: {text, target_hint, submit}")
+            appendLine("- press_key: {key} // back, home, enter, recents, notifications, quick_settings")
             appendLine("- read_file: {path}")
             appendLine("- write_file: {path, content, is_folder}")
             appendLine("- attach_file: {path, target_app}")
@@ -706,6 +843,7 @@ class AutonomousReActLoop(
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
                 put("temperature", 0.15)
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             })
         }
 
@@ -739,20 +877,27 @@ class AutonomousReActLoop(
         }.getOrNull()
     }
 
-    private fun observeScreenSummary(): Triple<String, String, List<ScreenNodeSnapshot>> {
+    private suspend fun observeScreenSummary(): Triple<String, String, List<ScreenNodeSnapshot>> {
         val svc = UltronAccessibilityService.instance
-            ?: return Triple("unknown", "Accessibility screen reader not active.", emptyList())
-        val (pkg, nodes) = svc.readScreenTree(maxNodes = 65)
+        val a11yResult = svc?.readScreenTree(maxNodes = 90)
+        val (pkg, nodes) = when {
+            a11yResult != null && a11yResult.second.isNotEmpty() -> a11yResult
+            shizukuController.state.value.isReady -> shizukuController.dumpScreenNodes(maxNodes = 90)
+            a11yResult != null -> a11yResult
+            else -> Pair("unknown", emptyList())
+        }
         val summary = if (nodes.isEmpty()) {
-            "(no visible interactive nodes)"
+            "(no visible interactive nodes; enable Screen Control or Shizuku)"
         } else {
             nodes.joinToString("\n") { n ->
-                val label = n.text.ifBlank { n.contentDescription }.ifBlank { n.className }
+                val label = n.text.ifBlank { n.contentDescription }.ifBlank { n.hintText }.ifBlank { n.viewId }.ifBlank { n.className }
                 "[${n.index}] $label (${n.bounds.centerX()},${n.bounds.centerY()})" +
                     buildString {
                         if (n.clickable) append(" click")
                         if (n.editable) append(" edit")
                         if (n.scrollable) append(" scroll")
+                        if (n.checked) append(" checked")
+                        if (n.focused) append(" focused")
                     }
             }
         }

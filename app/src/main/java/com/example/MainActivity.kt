@@ -353,6 +353,13 @@ fun UltronRootApp(
                             )
                         }
                     },
+                    onPreviewAssistantOverlay = {
+                        context.startActivity(
+                            Intent(context, UltronAssistOverlayActivity::class.java).apply {
+                                putExtra(UltronAssistOverlayActivity.EXTRA_PREVIEW_ONLY, true)
+                            }
+                        )
+                    },
                     onToggleWakeWord = { viewModel.toggleWakeWord() },
                     onToggleWebAccess = { viewModel.toggleWebAccess() },
                     onToggleAskBeforeRisky = { viewModel.toggleAskBeforeRisky() },
