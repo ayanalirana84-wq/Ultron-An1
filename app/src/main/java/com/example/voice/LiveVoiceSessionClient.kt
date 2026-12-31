@@ -1,8 +1,10 @@
 package com.example.voice
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -37,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 class LiveVoiceSessionClient(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val stateHolder: VoiceSessionStateHolder,
     private val memoryRepository: UltronMemoryRepository,
@@ -411,7 +414,22 @@ class LiveVoiceSessionClient(
             record.startRecording()
             val buffer = ByteArray(1600) // ~50ms chunks at 16kHz 16-bit mono
 
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            var loopCount = 0
+
             while (isActive && isActiveSession.get()) {
+                if (loopCount % 10 == 0) {
+                    val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+                    if (OnDeviceWakeWordDetector.isCallOrCommunicationMode(mode)) {
+                        UltronLog.d("Yielding live microphone to active call")
+                        scope.launch {
+                            stopSession("Paused microphone for active call")
+                        }
+                        break
+                    }
+                }
+                loopCount++
+
                 val read = record.read(buffer, 0, buffer.size)
                 if (read > 0 && isSetupComplete.get()) {
                     val rms = computeRms16Bit(buffer, read)

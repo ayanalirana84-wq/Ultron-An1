@@ -1,11 +1,15 @@
 package com.example
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,10 +25,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.permissions.UltronPermissionKind
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -61,6 +67,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyAssistLockscreenFlags(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -77,7 +84,30 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyAssistLockscreenFlags(intent)
         latestShareIntent.value = intent
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyAssistLockscreenFlags(intent: Intent?) {
+        val isAssist = intent?.action == Intent.ACTION_ASSIST ||
+            intent?.action == Intent.ACTION_VOICE_COMMAND ||
+            intent?.getBooleanExtra(EXTRA_FROM_ASSIST, false) == true
+        if (!isAssist) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
+    companion object {
+        const val EXTRA_FROM_ASSIST = "extra_from_assist"
     }
 }
 
@@ -88,10 +118,17 @@ fun UltronRootApp(
 ) {
     val navController = rememberNavController()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshPermissions()
+    }
 
     LaunchedEffect(incomingIntent) {
         if (incomingIntent != null) {
-            viewModel.handleIncomingShareIntent(incomingIntent)
+            viewModel.handleIncomingIntent(incomingIntent, MainActivity.EXTRA_FROM_ASSIST)
         }
     }
 
@@ -105,6 +142,7 @@ fun UltronRootApp(
     val autoSpeakReplies by viewModel.autoSpeakReplies.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
+    val isDigitalAssistantActive by viewModel.isDigitalAssistantActive.collectAsStateWithLifecycle()
     val filesState by viewModel.filesState.collectAsStateWithLifecycle()
     val isValidatingKey by viewModel.isValidatingKey.collectAsStateWithLifecycle()
     val keyError by viewModel.keyError.collectAsStateWithLifecycle()
@@ -294,6 +332,7 @@ fun UltronRootApp(
                 SettingsScreen(
                     settings = settings,
                     shizukuState = shizukuState,
+                    isDigitalAssistantActive = isDigitalAssistantActive,
                     activityLogs = activityLogs,
                     isValidatingKey = isValidatingKey,
                     keyError = keyError,
@@ -305,6 +344,15 @@ fun UltronRootApp(
                         navController.navigate(UltronRoutes.PERMISSIONS_REVIEW)
                     },
                     onShizukuAction = { viewModel.requestShizukuConnection() },
+                    onSetDefaultAssistant = {
+                        runCatching {
+                            assistantRoleLauncher.launch(viewModel.permissionManager.buildDigitalAssistantRoleIntent())
+                        }.onFailure {
+                            context.startActivity(
+                                viewModel.permissionManager.buildSettingsIntent(UltronPermissionKind.DIGITAL_ASSISTANT)
+                            )
+                        }
+                    },
                     onToggleWakeWord = { viewModel.toggleWakeWord() },
                     onToggleWebAccess = { viewModel.toggleWebAccess() },
                     onToggleAskBeforeRisky = { viewModel.toggleAskBeforeRisky() },

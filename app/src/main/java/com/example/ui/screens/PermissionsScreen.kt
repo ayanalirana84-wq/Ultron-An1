@@ -66,6 +66,12 @@ fun PermissionsScreen(
         onRefresh()
     }
 
+    val roleRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        onRefresh()
+    }
+
     fun executePermissionGrant(kind: UltronPermissionKind) {
         when (kind) {
             UltronPermissionKind.MICROPHONE -> {
@@ -101,6 +107,13 @@ fun PermissionsScreen(
             UltronPermissionKind.SHIZUKU -> {
                 permissionManager.requestShizuku()
                 onRefresh()
+            }
+            UltronPermissionKind.DIGITAL_ASSISTANT -> {
+                runCatching {
+                    roleRequestLauncher.launch(permissionManager.buildDigitalAssistantRoleIntent())
+                }.onFailure {
+                    context.startActivity(permissionManager.buildSettingsIntent(kind))
+                }
             }
         }
     }

@@ -1,17 +1,23 @@
 package com.example.services
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -34,16 +40,33 @@ class UltronVoiceService : Service() {
     private lateinit var app: UltronApp
     private lateinit var wakeWordDetector: OnDeviceWakeWordDetector
     private lateinit var liveClient: LiveVoiceSessionClient
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiverRegistered = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_ON ||
+                action == Intent.ACTION_USER_PRESENT ||
+                action == Intent.ACTION_SCREEN_OFF
+            ) {
+                if (!app.voiceStateHolder.state.value.isLiveConnected) {
+                    wakeWordDetector.ensureActiveIfStandby()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         app = application as UltronApp
         createNotificationChannel()
+        registerScreenStateReceiver()
 
         wakeWordDetector = OnDeviceWakeWordDetector(
             context = this,
             onWakeWordDetected = {
-                activateLiveSession()
+                onWakeTriggeredFromStandby()
             },
             onUnavailable = { fallbackHint ->
                 app.voiceStateHolder.update {
@@ -53,10 +76,30 @@ class UltronVoiceService : Service() {
                         transcriptLine = fallbackHint
                     )
                 }
+            },
+            onMicYieldChanged = { yielded ->
+                if (!app.voiceStateHolder.state.value.isLiveConnected) {
+                    app.voiceStateHolder.update {
+                        if (yielded) {
+                            it.copy(
+                                faceMode = UltronFaceMode.IDLE,
+                                statusHeadline = "Mic Yielded",
+                                transcriptLine = getString(R.string.mic_yielded_status)
+                            )
+                        } else {
+                            it.copy(
+                                faceMode = UltronFaceMode.IDLE,
+                                statusHeadline = "Standby",
+                                transcriptLine = "Say \"Ultron\" or tap to speak"
+                            )
+                        }
+                    }
+                }
             }
         )
 
         liveClient = LiveVoiceSessionClient(
+            context = this,
             scope = serviceScope,
             stateHolder = app.voiceStateHolder,
             memoryRepository = app.memoryRepository,
@@ -64,6 +107,7 @@ class UltronVoiceService : Service() {
             toolExecutor = app.toolExecutor,
             confirmationManager = app.confirmationManager,
             onSessionEnded = {
+                releaseTransientWakeLock()
                 serviceScope.launch {
                     val settings = app.preferences.currentSettings()
                     if (settings.wakeWordEnabled && hasMicPermission()) {
@@ -92,6 +136,7 @@ class UltronVoiceService : Service() {
             ACTION_SHUTDOWN -> {
                 wakeWordDetector.stop()
                 liveClient.stopSession()
+                releaseTransientWakeLock()
                 app.voiceStateHolder.update {
                     it.copy(
                         isServiceActive = false,
@@ -121,6 +166,62 @@ class UltronVoiceService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun onWakeTriggeredFromStandby() {
+        acquireTransientWakeLock()
+        val pm = getSystemService(PowerManager::class.java)
+        val km = getSystemService(KeyguardManager::class.java)
+        val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
+        if (screenOffOrLocked && (Settings.canDrawOverlays(this) || app.permissionManager.isDigitalAssistantEnabled())) {
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_ASSIST
+                putExtra(MainActivity.EXTRA_FROM_ASSIST, true)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            }
+            runCatching { startActivity(launchIntent) }
+        }
+        activateLiveSession()
+    }
+
+    private fun acquireTransientWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "Ultron::WakeTrigger"
+                ).apply { setReferenceCounted(false) }
+            }
+            wakeLock?.acquire(10_000L)
+        }
+    }
+
+    private fun releaseTransientWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenStateReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenReceiverRegistered = true
     }
 
     private fun startWakeWordStandby() {
@@ -217,8 +318,13 @@ class UltronVoiceService : Service() {
 
     override fun onDestroy() {
         UltronLog.d("Voice service stopping")
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
         wakeWordDetector.stop()
         liveClient.stopSession()
+        releaseTransientWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }

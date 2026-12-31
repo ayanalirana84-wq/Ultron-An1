@@ -107,6 +107,9 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     private val _permissionStatuses = MutableStateFlow(permissionManager.getAllStatuses())
     val permissionStatuses: StateFlow<List<PermissionStatusItem>> = _permissionStatuses.asStateFlow()
 
+    private val _isDigitalAssistantActive = MutableStateFlow(permissionManager.isDigitalAssistantEnabled())
+    val isDigitalAssistantActive: StateFlow<Boolean> = _isDigitalAssistantActive.asStateFlow()
+
     private val _filesState = MutableStateFlow(FilesUiState())
     val filesState: StateFlow<FilesUiState> = _filesState.asStateFlow()
 
@@ -167,6 +170,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         app.shizukuController.refreshState()
         app.shizukuController.bindIfReady()
         _permissionStatuses.value = permissionManager.getAllStatuses()
+        _isDigitalAssistantActive.value = permissionManager.isDigitalAssistantEnabled()
         refreshPrivileges()
     }
 
@@ -174,6 +178,21 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             app.privilegeDetector.refresh()
         }
+    }
+
+    fun handleIncomingIntent(intent: Intent?, fromAssistExtraKey: String = "extra_from_assist") {
+        intent ?: return
+        val action = intent.action
+        if (action == Intent.ACTION_ASSIST ||
+            action == Intent.ACTION_VOICE_COMMAND ||
+            intent.getBooleanExtra(fromAssistExtraKey, false)
+        ) {
+            if (app.keystoreVault.hasCoreAccessKey()) {
+                UltronVoiceService.wakeNow(app)
+            }
+            return
+        }
+        handleIncomingShareIntent(intent)
     }
 
     fun handleIncomingShareIntent(intent: Intent?) {

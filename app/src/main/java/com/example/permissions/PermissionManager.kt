@@ -1,6 +1,7 @@
 package com.example.permissions
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -55,6 +56,10 @@ enum class UltronPermissionKind(
     IGNORE_BATTERY(
         title = "Ignore battery limits",
         reason = "Prevents Android from putting Ultron's wake-word listener to sleep in the background."
+    ),
+    DIGITAL_ASSISTANT(
+        title = "Default digital assistant",
+        reason = "Lets Android launch Ultron from your power button, corner swipe, or lockscreen assist gesture."
     )
 }
 
@@ -93,6 +98,7 @@ class PermissionManager(
             }
             UltronPermissionKind.CAMERA -> hasPermission(Manifest.permission.CAMERA)
             UltronPermissionKind.IGNORE_BATTERY -> isIgnoringBatteryOptimizations()
+            UltronPermissionKind.DIGITAL_ASSISTANT -> isDigitalAssistantEnabled()
         }
     }
 
@@ -130,6 +136,29 @@ class PermissionManager(
     fun isIgnoringBatteryOptimizations(): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
         return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun isDigitalAssistantEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                return true
+            }
+        }
+        val currentAssistant = runCatching {
+            Settings.Secure.getString(context.contentResolver, "assistant")
+        }.getOrNull().orEmpty()
+        return currentAssistant.contains(context.packageName, ignoreCase = true)
+    }
+
+    fun buildDigitalAssistantRoleIntent(): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                return rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+            }
+        }
+        return Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
     }
 
     fun isAccessibilityServiceEnabled(): Boolean {
@@ -177,6 +206,9 @@ class PermissionManager(
             }
             UltronPermissionKind.IGNORE_BATTERY -> {
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+            }
+            UltronPermissionKind.DIGITAL_ASSISTANT -> {
+                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
             }
             UltronPermissionKind.MICROPHONE,
             UltronPermissionKind.CONTACTS_AND_PHONE,

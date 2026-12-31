@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.media.AudioManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.agent.AppCapabilityRegistry
@@ -8,11 +9,14 @@ import com.example.agent.AttachmentKind
 import com.example.agent.ExecutionMode
 import com.example.agent.GuardedShellExecutor
 import com.example.agent.MultimodalInputPipeline
+import com.example.agent.UltronChatClient
 import com.example.core.UltronCoreConfig
 import com.example.data.db.OperatorProfile
 import com.example.data.db.UltronDatabase
 import com.example.data.db.UltronMemoryRepository
 import com.example.data.files.FilesRepository
+import com.example.permissions.PermissionManager
+import com.example.permissions.UltronPermissionKind
 import com.example.security.KeystoreVault
 import com.example.services.ShizukuController
 import com.example.tools.ConfirmationManager
@@ -212,5 +216,34 @@ class ExampleRobolectricTest {
 
         holder.clearChat()
         assertTrue(holder.chatMessages.value.isEmpty())
+    }
+
+    @Test
+    fun wakeWordYieldsMicrophoneOnCallsAndExternalRecordings() {
+        assertTrue(OnDeviceWakeWordDetector.isCallOrCommunicationMode(AudioManager.MODE_IN_CALL))
+        assertTrue(OnDeviceWakeWordDetector.isCallOrCommunicationMode(AudioManager.MODE_IN_COMMUNICATION))
+        assertTrue(OnDeviceWakeWordDetector.isCallOrCommunicationMode(AudioManager.MODE_RINGTONE))
+        assertFalse(OnDeviceWakeWordDetector.isCallOrCommunicationMode(AudioManager.MODE_NORMAL))
+
+        assertTrue(OnDeviceWakeWordDetector.shouldYieldMicrophone(AudioManager.MODE_IN_CALL, false))
+        assertTrue(OnDeviceWakeWordDetector.shouldYieldMicrophone(AudioManager.MODE_NORMAL, true))
+        assertFalse(OnDeviceWakeWordDetector.shouldYieldMicrophone(AudioManager.MODE_NORMAL, false))
+    }
+
+    @Test
+    fun permissionManagerExposesDigitalAssistantRoleAndIntent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = PermissionManager(context, ShizukuController(context))
+        val statuses = pm.getAllStatuses()
+        assertTrue(statuses.any { it.kind == UltronPermissionKind.DIGITAL_ASSISTANT })
+        assertNotNull(pm.buildDigitalAssistantRoleIntent())
+    }
+
+    @Test
+    fun chatClientRoutesBilingualWebQueriesAndSkipsActionCommands() {
+        assertTrue(UltronChatClient.isLikelyWebQuery("Aaj ka weather kya hai"))
+        assertTrue(UltronChatClient.isLikelyWebQuery("Dollar rate today"))
+        assertFalse(UltronChatClient.isLikelyWebQuery("WhatsApp kholo"))
+        assertFalse(UltronChatClient.isLikelyWebQuery("Flashlight on"))
     }
 }

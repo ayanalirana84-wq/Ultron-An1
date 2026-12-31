@@ -5,4 +5,6 @@
     <string name="notification_listener_label">Ultron Notification Reader</string>
     <string name="voice_channel_name">Ultron Voice Service</string>
     <string name="voice_channel_description">Keeps Ultron ready for voice wake word and active voice sessions.</string>
+    <string name="assistant_label">Ultron Assistant</string>
+    <string name="mic_yielded_status">Mic in use elsewhere (paused)</string>
 </resources>

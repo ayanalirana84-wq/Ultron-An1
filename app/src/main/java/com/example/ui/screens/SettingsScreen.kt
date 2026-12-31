@@ -47,6 +47,7 @@ import java.util.Locale
 fun SettingsScreen(
     settings: UltronSettingsState,
     shizukuState: ShizukuConnectionState,
+    isDigitalAssistantActive: Boolean,
     activityLogs: List<ActivityLogEntry>,
     isValidatingKey: Boolean,
     keyError: String?,
@@ -54,6 +55,7 @@ fun SettingsScreen(
     onClearKeyError: () -> Unit,
     onReviewPermissions: () -> Unit,
     onShizukuAction: () -> Unit,
+    onSetDefaultAssistant: () -> Unit,
     onToggleWakeWord: () -> Unit,
     onToggleWebAccess: () -> Unit,
     onToggleAskBeforeRisky: () -> Unit,
@@ -241,10 +243,20 @@ fun SettingsScreen(
                     }
                     item {
                         UltronCardRow(
+                            title = "Default digital assistant",
+                            actionLabel = if (isDigitalAssistantActive) "Active" else "Set up",
+                            isSuccessState = isDigitalAssistantActive,
+                            onActionClick = onSetDefaultAssistant,
+                            modifier = Modifier.iosStaggeredEnter(3),
+                            testTag = "setting_digital_assistant"
+                        )
+                    }
+                    item {
+                        UltronCardRow(
                             title = "Wake word: Ultron",
                             actionLabel = if (settings.wakeWordEnabled) "On" else "Off",
                             onActionClick = onToggleWakeWord,
-                            modifier = Modifier.iosStaggeredEnter(3),
+                            modifier = Modifier.iosStaggeredEnter(4),
                             testTag = "setting_wake_word"
                         )
                     }
@@ -253,7 +265,7 @@ fun SettingsScreen(
                             title = "Web access",
                             actionLabel = if (settings.webAccessEnabled) "On" else "Off",
                             onActionClick = onToggleWebAccess,
-                            modifier = Modifier.iosStaggeredEnter(4),
+                            modifier = Modifier.iosStaggeredEnter(5),
                             testTag = "setting_web_access"
                         )
                     }
@@ -262,7 +274,7 @@ fun SettingsScreen(
                             title = "Ask before risky actions",
                             actionLabel = if (settings.askBeforeRiskyActions) "On" else "Off",
                             onActionClick = onToggleAskBeforeRisky,
-                            modifier = Modifier.iosStaggeredEnter(5),
+                            modifier = Modifier.iosStaggeredEnter(6),
                             testTag = "setting_ask_risky"
                         )
                     }
@@ -271,7 +283,7 @@ fun SettingsScreen(
                             title = "Voice",
                             actionLabel = settings.selectedVoice,
                             onActionClick = onCycleVoice,
-                            modifier = Modifier.iosStaggeredEnter(6),
+                            modifier = Modifier.iosStaggeredEnter(7),
                             testTag = "setting_voice"
                         )
                     }
@@ -280,7 +292,7 @@ fun SettingsScreen(
                             title = "Activity log",
                             actionLabel = "View",
                             onActionClick = { showActivityLogDialog = true },
-                            modifier = Modifier.iosStaggeredEnter(7),
+                            modifier = Modifier.iosStaggeredEnter(8),
                             testTag = "setting_activity_log"
                         )
                     }
@@ -289,7 +301,7 @@ fun SettingsScreen(
                             title = "About RonzLabs",
                             actionLabel = "Open",
                             onActionClick = { showAboutDialog = true },
-                            modifier = Modifier.iosStaggeredEnter(8),
+                            modifier = Modifier.iosStaggeredEnter(9),
                             testTag = "setting_about"
                         )
                     }

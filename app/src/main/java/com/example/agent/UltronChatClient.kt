@@ -10,6 +10,7 @@ import com.example.voice.ChatMessage
 import com.example.voice.ChatRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,9 +36,10 @@ class UltronChatClient(
     private val privilegeDetector: PrivilegeDetector
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     suspend fun sendTurn(
@@ -53,6 +55,13 @@ class UltronChatClient(
             )
         }
 
+        // Instant zero-latency fast-path for unambiguous single-shot hardware/status commands
+        if (payload.attachments.isEmpty() && !payload.constraints.dryRun) {
+            tryFastLocalCommand(payload.goal)?.let { quickResult ->
+                return quickResult
+            }
+        }
+
         val profile = memoryRepository.getOperatorProfileOnce()
         val facts = memoryRepository.getMemoryFactsOnce()
         val settings = preferences.currentSettings()
@@ -61,25 +70,20 @@ class UltronChatClient(
         val systemText = buildString {
             append(UltronCoreConfig.buildSystemInstruction(profile, facts))
             appendLine()
-            appendLine("CHAT & TASK MODES:")
-            appendLine("- You support normal everyday conversation (greetings, Q&A, explanations, Urdu, Roman Urdu, English) as well as phone control.")
-            appendLine("- If the operator just talks or asks a question, answer naturally, concisely, and warmly in their language without forcing phone actions.")
-            appendLine("- If the operator asks you to perform a device action (open app, call, message, toggle setting, inspect screen, manage files, remember fact, or run a multi-step flow), call the appropriate tool(s) and report the verified result.")
-            appendLine("- For complex multi-step UI tasks across apps, use run_autonomous_goal.")
-            appendLine("- Active privileges: ${privs.summaryBadges().joinToString(", ")}. Dry-Run=${payload.constraints.dryRun}, Allow-Root=${payload.constraints.allowRoot}.")
+            appendLine("Active privileges: ${privs.summaryBadges().joinToString(", ")}. Dry-Run=${payload.constraints.dryRun}, Allow-Root=${payload.constraints.allowRoot}.")
+            appendLine("For multi-step cross-app UI automation, call run_autonomous_goal.")
         }
 
         val contents = JSONArray()
-        // Add recent conversation history (excluding the brand-new user message if already appended)
+        // Keep payload lean: last 14 turns, capped per message
         history.takeLast(14).forEach { msg ->
             val role = if (msg.role == ChatRole.USER) "user" else "model"
             contents.put(JSONObject().apply {
                 put("role", role)
-                put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                put("parts", JSONArray().put(JSONObject().put("text", msg.text.take(1800))))
             })
         }
 
-        // Current multimodal user message
         val userParts = JSONArray()
         val effectiveGoal = payload.goal.ifBlank {
             "Look at the attached image or file and tell me what it shows or how I can use it."
@@ -130,7 +134,10 @@ class UltronChatClient(
         })
 
         val usedTools = mutableListOf<String>()
-        var includeWebSearch = settings.webAccessEnabled && isLikelyWebQuery(effectiveGoal) && payload.attachments.isEmpty()
+        var includeWebSearch = settings.webAccessEnabled &&
+            isLikelyWebQuery(effectiveGoal) &&
+            payload.attachments.isEmpty()
+        var includeThinkingZero = payload.attachments.isEmpty()
 
         for (round in 1..6) {
             val responseJson = callGenerateContent(
@@ -138,7 +145,8 @@ class UltronChatClient(
                 systemText = systemText,
                 contents = contents,
                 includeFunctionTools = !includeWebSearch,
-                includeWebSearch = includeWebSearch
+                includeWebSearch = includeWebSearch,
+                disableThinking = includeThinkingZero
             )
 
             if (responseJson == null) {
@@ -153,7 +161,10 @@ class UltronChatClient(
             val errObj = responseJson.optJSONObject("error")
             if (errObj != null) {
                 val code = errObj.optInt("code", 0)
-                // If web-search-only mode wasn't needed or failed with 400, fallback cleanly once
+                if (code == 400 && includeThinkingZero) {
+                    includeThinkingZero = false
+                    continue
+                }
                 if (code == 400 && includeWebSearch) {
                     includeWebSearch = false
                     continue
@@ -202,10 +213,8 @@ class UltronChatClient(
                 )
             }
 
-            // Append model turn containing function calls
             contents.put(contentObj)
 
-            // Execute each requested tool and append functionResponse turn
             val responseParts = JSONArray()
             for ((fnName, fnArgs) in functionCalls) {
                 usedTools.add(fnName)
@@ -248,12 +257,53 @@ class UltronChatClient(
         )
     }
 
+    /**
+     * Executes ultra-clear, reversible single-intent hardware commands locally in milliseconds
+     * before hitting the network, dramatically improving response time.
+     */
+    private suspend fun tryFastLocalCommand(rawGoal: String): ChatTurnResult? {
+        val norm = rawGoal.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (norm.isBlank() || norm.length > 60) return null
+
+        val torchOn = norm in setOf(
+            "flashlight on", "torch on", "turn on flashlight", "turn on torch",
+            "torch jalao", "flashlight on karo", "light on karo"
+        )
+        val torchOff = norm in setOf(
+            "flashlight off", "torch off", "turn off flashlight", "turn off torch",
+            "torch band karo", "flashlight off karo", "light off karo"
+        )
+        if (torchOn || torchOff) {
+            val res = toolExecutor.execute("toggle_flashlight", JSONObject().put("enabled", torchOn))
+            val ok = res.optString("status") == "ok"
+            return ChatTurnResult(
+                success = ok,
+                replyText = res.optString("message").ifBlank { if (torchOn) "Flashlight on." else "Flashlight off." },
+                usedTools = listOf("toggle_flashlight"),
+                errorMessage = if (ok) null else res.optString("message")
+            )
+        }
+
+        if (norm in setOf("shizuku status", "check shizuku", "shizuku check")) {
+            val res = toolExecutor.execute("shizuku_status", JSONObject())
+            val msg = res.optString("message", "Checked Shizuku status.")
+            return ChatTurnResult(
+                success = true,
+                replyText = msg,
+                usedTools = listOf("shizuku_status")
+            )
+        }
+
+        return null
+    }
+
     private suspend fun callGenerateContent(
         accessKey: String,
         systemText: String,
         contents: JSONArray,
         includeFunctionTools: Boolean,
-        includeWebSearch: Boolean
+        includeWebSearch: Boolean,
+        disableThinking: Boolean
     ): JSONObject? = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("systemInstruction", JSONObject().apply {
@@ -273,7 +323,10 @@ class UltronChatClient(
                 put("tools", toolsArr)
             }
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.55)
+                put("temperature", 0.5)
+                if (disableThinking) {
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                }
             })
         }
 
@@ -301,20 +354,23 @@ class UltronChatClient(
         }.getOrNull()
     }
 
-    private fun isLikelyWebQuery(text: String): Boolean {
-        val q = text.lowercase()
-        val actionHints = listOf(
-            "open ", "kholo", "call ", "sms", "whatsapp", "alarm", "timer",
-            "volume", "brightness", "flashlight", "torch", "camera", "file",
-            "folder", "tap", "swipe", "scroll", "screen", "memory", "remember",
-            "shizuku", "shell", "battery", "storage", "settings"
-        )
-        if (actionHints.any { q.contains(it) }) return false
-        val infoHints = listOf(
-            "weather", "mausam", "news", "khabar", "score", "match", "price",
-            "rate", "dollar", "gold", "today", "aaj", "who is", "what is",
-            "how many", "latest", "current", "search"
-        )
-        return infoHints.any { q.contains(it) }
+    companion object {
+        fun isLikelyWebQuery(text: String): Boolean {
+            val q = text.lowercase()
+            val actionHints = listOf(
+                "open ", "kholo", "call ", "sms", "whatsapp", "alarm", "timer",
+                "volume", "brightness", "flashlight", "torch", "camera", "file",
+                "folder", "tap", "swipe", "scroll", "screen", "memory", "remember",
+                "yaad rakhna", "shizuku", "shell", "battery", "storage", "settings"
+            )
+            if (actionHints.any { q.contains(it) }) return false
+            val infoHints = listOf(
+                "weather", "mausam", "news", "khabar", "score", "match", "price",
+                "rate", "dollar", "gold", "today", "aaj", "who is", "what is",
+                "kaun", "kya hai", "kitne", "kab ", "how many", "latest",
+                "current", "search", "taaza"
+            )
+            return infoHints.any { q.contains(it) }
+        }
     }
 }
